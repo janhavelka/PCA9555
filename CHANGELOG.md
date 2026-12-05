@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clarified the published release status and corrected changelog comparisons
   to use the latest published release as their baseline.
 
+### Fixed
+
+- Stop recompiling the Arduino framework on every PlatformIO build.
+  `generate_version.py` now also runs as a `post:` script and adds the build
+  time and commit to project sources only. Without the `post:` entry it warns
+  and keeps the old global defines.
+
 ## [3.0.3] - 2026-09-09
 
 ### Fixed

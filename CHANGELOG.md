@@ -173,7 +173,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--include-fault-tests` now runs an on-target, bus-silent CLI rejection suite
   and fails unless before/after reported health and settings fields are identical.
 
-### Validation
+**Validation**
 
 - Arduino ESP32-S3 and ESP32-S2 builds pass on pioarduino `55.03.311`; 65
   native tests, package-consumer validation, static contracts, HIL parser tests,
@@ -286,6 +286,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.0.0] - 2026-06-25
 
+**Release Status**
+
+- Version finalized as `2.0.0`; `library.json`, `idf_component.yml`, and generated `Version.h` are synchronized.
+- Copy/move deletion is source-compatibility significant and is treated as a major release.
+- Pure ESP-IDF local builds still require `idf.py` evidence.
+- Continuous COM5 HIL remains blocked by the ESP32-S3 native USB CDC serial path; do not claim production-grade or field-validated status from this release.
+
 ### Added
 
 - ESP-IDF component metadata and a native ESP-IDF `examples/espidf_basic` CLI example.
@@ -331,13 +338,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dirty-state readback APIs no longer overwrite the cached desired output, configuration, or polarity state that `recover()` must reapply.
 - Dirty-state zero-mask no-op paths now report `BUSY` with `"Hardware state dirty; call recover()"` instead of false success.
 - HIL aggregate summaries no longer classify review-captured partial serial output as `PASS`, and a final `FAIL` verdict now returns a nonzero process exit code.
-
-### Release Status
-
-- Version finalized as `2.0.0`; `library.json`, `idf_component.yml`, and generated `Version.h` are synchronized.
-- Copy/move deletion is source-compatibility significant and is treated as a major release.
-- Pure ESP-IDF local builds still require `idf.py` evidence.
-- Continuous COM5 HIL remains blocked by the ESP32-S3 native USB CDC serial path; do not claim production-grade or field-validated status from this release.
 
 ## [1.1.0] - 2026-05-17
 

@@ -80,6 +80,12 @@ applies the example fixture image (latches high, normal polarity, all inputs).
 It does not restore arbitrary prior settings. Check the image against your
 fixture before opting in.
 
+- Supply one CLI command per entry. Line breaks, NUL, backspace and DEL can
+  change what the CLI executes, so the runner rejects the whole step before
+  sending either command. A confirmation preview does not automatically add
+  a recovery write. JSON plans can explicitly specify a recovery command.
+- Startup requires the driver health marker. An error and prompt from a
+  previous command cannot authorize a new run.
 - A prompt correlated with the command's response can establish completion.
   Complete expected evidence followed by the idle gap also counts when the
   prompt is delayed. Silence alone cannot establish completion.
@@ -93,6 +99,7 @@ fixture before opting in.
   a benchmark anomaly prevents a subsequent soak. `--benchmark-warmup` counts
   primary attempts. Warmups and their recoveries are excluded from measured
   timing and counts. Measured recovery attempts count toward aggregate totals.
+  A zero-byte write leaves recovery pending and adds no timing sample.
 
 ### Default command sequence
 

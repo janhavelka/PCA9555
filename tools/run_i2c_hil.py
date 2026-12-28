@@ -421,8 +421,9 @@ HARD_FAILURE_PATTERNS: tuple[str, ...] = (
 
 FAIL_CONTEXT_PATTERNS: tuple[str, ...] = (
     *HARD_FAILURE_PATTERNS,
+    r"\[E\]",
     r"\[W\]\s+Unknown command",
-    r"\[[EW]\]\s+Usage:",
+    r"\[W\]\s+Usage:",
 )
 
 
@@ -1011,10 +1012,11 @@ def spec_for_command(command: str, default_timeout: float) -> CommandSpec:
     for spec in (*DEFAULT_SAFE_COMMANDS, *OPTIONAL_COMMANDS):
         if spec.command == command:
             return spec
-    dynamic = dynamic_cli_command_spec(command, default_timeout)
-    if dynamic is not None:
-        return dynamic
-    return custom_command_spec(command, default_timeout)
+    spec = dynamic_cli_command_spec(command, default_timeout) or custom_command_spec(command, default_timeout)
+    # Match Arduino's stripConfirmSuffix(). A preview must not trigger a write.
+    if spec.recovery_command and not spec.command.rstrip().endswith(" confirm"):
+        return dataclasses.replace(spec, recovery_command=None)
+    return spec
 
 
 def parse_command_mix(text: str, default_timeout: float) -> list[CommandSpec]:
@@ -1153,11 +1155,12 @@ def apply_serial_line_state(ser, args: argparse.Namespace) -> None:
         ser.rts = rts
 
 
-def decoded_ends_with_prompt(decoded: str, prompt: str) -> bool:
-    if not decoded.endswith(prompt):
-        return False
-    prompt_start = len(decoded) - len(prompt)
-    return prompt_start == 0 or decoded[prompt_start - 1] in "\r\n"
+def response_body(decoded: str, prompt: str) -> tuple[str, bool]:
+    """Strip a delayed leading prompt and recognize a final prompt on its own line."""
+    normalized = strip_ansi(decoded).removeprefix(prompt)
+    if prompt and (normalized == prompt or normalized.endswith("\n" + prompt)):
+        return normalized[:-len(prompt)], True
+    return normalized, False
 
 
 def open_serial_with_retries(serial_mod, args: argparse.Namespace):
@@ -1195,7 +1198,9 @@ def synchronize_cli(
     # The leading newline terminates any stale partial input left by an earlier
     # host. Health is local/read-only driver state, so it gives startup framing
     # evidence without touching I2C or changing PCA9555 state.
-    ser.write(b"\nhealth\n")
+    payload = b"\nhealth\n"
+    if ser.write(payload) != len(payload):
+        raise OSError("incomplete startup write")
     ser.flush()
     return read_until(
         ser,
@@ -1203,6 +1208,7 @@ def synchronize_cli(
         timeout_s=timeout_s,
         idle_gap_s=idle_gap_s,
         expected_patterns=(r"=== Driver Health ===",),
+        accept_failure_prompt=False,  # The leading newline can elicit a stale error.
     )
 
 
@@ -1215,6 +1221,7 @@ def read_until(
     allow_idle_completion: bool = False,
     completion_tokens: tuple[str, ...] = (),
     expected_patterns: tuple[str, ...] = (),
+    accept_failure_prompt: bool = True,
 ) -> tuple[str, str]:
     deadline = time.monotonic() + timeout_s
     chunks: list[bytes] = []
@@ -1231,7 +1238,12 @@ def read_until(
             last_rx = time.monotonic()
             saw_output = True
             decoded = b"".join(chunks).decode("utf-8", errors="replace")
-            normalized = strip_ansi(decoded)
+            normalized, has_prompt = response_body(decoded, prompt)
+            # A delayed prompt or partial prompt alone cannot establish
+            # completion, even if a custom pattern also matches empty text.
+            if prompt.startswith(normalized.replace(prompt, "").strip()):
+                evidence_complete = False
+                continue
             patterns_complete = bool(expected_patterns) and all(
                 re.search(pattern, normalized, flags=re.IGNORECASE)
                 for pattern in expected_patterns
@@ -1240,15 +1252,10 @@ def read_until(
                 token and token in decoded for token in completion_tokens
             )
             evidence_complete = patterns_complete or tokens_complete
-            failure_seen = has_failure_context(normalized)
+            failure_seen = accept_failure_prompt and has_failure_context(normalized)
             framing_required = bool(expected_patterns or completion_tokens)
-            if decoded_ends_with_prompt(decoded, prompt):
-                # Even a custom command with no classifier needs some response.
-                # Delayed prompt tails alone cannot authorize another write.
-                if evidence_complete or failure_seen or (
-                    not framing_required and normalized.replace(prompt, "").strip()
-                ):
-                    return decoded, "prompt"
+            if has_prompt and (evidence_complete or failure_seen or not framing_required):
+                return decoded, "prompt"
         elif saw_output and (time.monotonic() - last_rx) >= idle_gap_s and (
             evidence_complete or allow_idle_completion
         ):
@@ -1271,6 +1278,10 @@ def run_serial_command(
     start = time.monotonic()
     payload = (spec.command + "\n").encode("utf-8")
     written = ser.write(payload)
+    if written == 0:
+        result = skipped_result(spec, "FAIL", "not_sent")
+        result.evidence = ["serial write returned zero bytes"]
+        return result, ""
     if written is not None and written != len(payload):
         raise OSError("incomplete serial write")
     ser.flush()
@@ -1284,22 +1295,22 @@ def run_serial_command(
         expected_patterns=spec.expected,
     )
     elapsed = time.monotonic() - start
-    normalized = strip_ansi(raw)
-    if decoded_ends_with_prompt(normalized, prompt):
-        normalized = normalized[: -len(prompt)]
+    normalized, _ = response_body(raw, prompt)
     result, evidence = classify(spec, normalized, reason)
+    if reason == "idle" and result == "PASS":
+        result = "REVIEW_REQUIRED"
     operator_result = "OPERATOR_CHECK_REQUIRED" if spec.operator_check else "N/A"
     command_result = CommandResult(
-            command=spec.command,
-            purpose=spec.purpose,
-            classifier=spec.classifier,
-            serial_result=result,
-            operator_result=operator_result,
-            completion_reason=reason,
-            elapsed_s=elapsed,
-            notes=spec.notes,
-            evidence=evidence,
-        )
+        command=spec.command,
+        purpose=spec.purpose,
+        classifier=spec.classifier,
+        serial_result=result,
+        operator_result=operator_result,
+        completion_reason=reason,
+        elapsed_s=elapsed,
+        notes=spec.notes,
+        evidence=[line[:256] for line in evidence],
+    )
     return command_result, raw
 
 
@@ -1346,28 +1357,42 @@ def run_command_step(
             result.evidence = [str(exc)[:200]]
             return result
 
+    # Discover an invalid response pattern or unusable recovery before a
+    # destructive write. CliShell can split or edit lines on control bytes.
+    try:
+        for item in (spec, recovery):
+            if item is None:
+                continue
+            if re.search(rb"[\r\n\x00\x08\x7f]", item.command.encode("utf-8")):
+                raise ValueError("CLI line control in command or recovery")
+            for pattern in item.expected:
+                re.compile(pattern, re.IGNORECASE)
+    except (ValueError, re.error, OverflowError, RecursionError) as exc:
+        rejected = skipped_result(spec, "FAIL", "not_sent")
+        rejected.command = spec.command.encode("utf-8", "backslashreplace").decode("utf-8")
+        rejected.evidence = [f"Invalid command plan: {exc}"[:200]]
+        return [rejected], "invalid_command"
+
     primary = send(spec)
     step = [primary]
-    stop = None
-    if primary.completion_reason not in ("prompt", "expected_evidence"):
-        stop = "completion_uncertain"
-        if recovery and primary.completion_reason != "not_sent":
-            stop = "recovery_pending"
-            primary.evidence.insert(0, f"Recovery pending (not sent): {recovery.command}")
-    elif recovery:
-        restored = send(recovery)
-        step.append(restored)
-        if restored.completion_reason == "not_sent":
-            stop = "recovery_pending"
-            restored.evidence.insert(0, f"Recovery pending (not sent): {recovery.command}")
-        elif restored.completion_reason not in ("prompt", "expected_evidence"):
-            stop = "recovery_unconfirmed"
-            restored.evidence.insert(0, "Recovery attempted but unconfirmed")
-        elif restored.serial_result != "PASS":
-            stop = "recovery_failed"
-    elif RECOVERY_COMMAND_RE.fullmatch(spec.command) and primary.serial_result != "PASS":
-        stop = "recovery_failed"
-    return step, stop
+    if not RECOVERY_COMMAND_RE.fullmatch(spec.command):
+        if primary.completion_reason not in ("prompt", "expected_evidence"):
+            if recovery and primary.completion_reason != "not_sent":
+                primary.evidence.insert(0, f"Recovery pending (not sent): {recovery.command}")
+                return step, "recovery_pending"
+            return step, "completion_uncertain"
+        if not recovery:
+            return step, None
+        step.append(send(recovery))
+
+    restored = step[-1]
+    if restored.completion_reason == "not_sent":
+        restored.evidence.insert(0, f"Recovery pending (not sent): {restored.command}")
+        return step, "recovery_pending"
+    if restored.completion_reason not in ("prompt", "expected_evidence"):
+        restored.evidence.insert(0, "Recovery attempted but unconfirmed")
+        return step, "recovery_unconfirmed"
+    return step, None if restored.serial_result == "PASS" else "recovery_failed"
 
 
 def describe_step(step: list[CommandResult]) -> str:
@@ -1474,7 +1499,9 @@ def run_aggregate_commands(
                 first_anomaly = result
 
         step_has_anomaly = any(command_result_is_serial_anomaly(result) for result in step)
-        if recovery and step_has_anomaly and (stop or recovery_detail is None):
+        if step_has_anomaly and (recovery or RECOVERY_COMMAND_RE.fullmatch(spec.command)) and (
+            stop or recovery_detail is None
+        ):
             # Keep both outcomes even if a different step was the first anomaly.
             recovery_detail = describe_step(step)
             if stop in ("recovery_pending", "recovery_unconfirmed"):

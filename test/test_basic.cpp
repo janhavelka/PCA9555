@@ -1110,6 +1110,7 @@ void test_read_observed_state_failure_returns_only_current_partial_evidence() {
       expectedValid = static_cast<uint8_t>(expectedValid | PAIRS[read]);
     }
     TEST_ASSERT_EQUAL_HEX8(expectedValid, observed.validPairs);
+    TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, observed.mismatchPairs);
     TEST_ASSERT_EQUAL_HEX8(PAIR_ALL_WRITABLE, observed.uncertainPairs);
     TEST_ASSERT_EQUAL_HEX8(device.uncertainPairs(), observed.uncertainPairs);
   }
@@ -1697,6 +1698,25 @@ void test_full_preload_alone_establishes_the_shadow_needed_for_write_pin() {
   TEST_ASSERT_TRUE(device.writePin(Pin::P00, Level::HIGH_LEVEL).ok());
   TEST_ASSERT_EQUAL_HEX8(0x5B, bus.regs[cmd::REG_OUTPUT_PORT_0]);
   TEST_ASSERT_EQUAL_HEX8(0xA5, bus.regs[cmd::REG_OUTPUT_PORT_1]);
+}
+
+void test_configuration_needs_only_output_shadow_when_enabling_outputs() {
+  FakeBus bus;
+  PCA9555::PCA9555 device;
+  const PortData directions = PortData::fromCombined(0xFFFEU);
+  TEST_ASSERT_TRUE(device.bind(makeConfig(bus)).ok());
+  TEST_ASSERT_TRUE(device.setConfiguration(directions).is(Err::SHADOW_INVALID));
+  TEST_ASSERT_TRUE(device.setPortConfiguration(Port::PORT_0, 0xFEU)
+                       .is(Err::SHADOW_INVALID));
+  TEST_ASSERT_EQUAL_UINT32(0U, busTraffic(bus));
+  TEST_ASSERT_TRUE(device.setPortConfiguration(Port::PORT_0, 0xFFU).ok());
+  TEST_ASSERT_TRUE(device.setConfiguration(PortData::fromCombined(0xFFFFU)).ok());
+
+  TEST_ASSERT_TRUE(device.bind(makeConfig(bus)).ok());
+  TEST_ASSERT_TRUE(device.preloadOutputs(0xFFFFU, 0x0001U).ok());
+  TEST_ASSERT_TRUE(device.setPortConfiguration(Port::PORT_0, 0xFEU).ok());
+  TEST_ASSERT_EQUAL_HEX8(PAIR_OUTPUTS, device.shadowValidPairs());
+  TEST_ASSERT_TRUE(device.setConfiguration(directions).ok());
 }
 
 void test_empty_masks_need_no_shadow_and_respect_normal_guards() {
@@ -2766,6 +2786,7 @@ int main() {
   RUN_TEST(test_verify_matching_external_image_reconciles_observation_and_shadow);
   RUN_TEST(test_nonzero_idempotent_cached_updates_reassert_and_report_transport_status);
   RUN_TEST(test_full_preload_alone_establishes_the_shadow_needed_for_write_pin);
+  RUN_TEST(test_configuration_needs_only_output_shadow_when_enabling_outputs);
   RUN_TEST(test_empty_masks_need_no_shadow_and_respect_normal_guards);
   RUN_TEST(test_full_pair_rewrite_clears_mismatch_and_uncertainty_evidence);
   RUN_TEST(test_rejected_pair_reads_preserve_observations_until_a_callback_fails);

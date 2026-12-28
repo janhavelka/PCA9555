@@ -63,5 +63,15 @@ void test_cli_stress_admission() {
     TEST_ASSERT_NOT_NULL_MESSAGE(std::strstr(Serial.output, sample.expectedOutput),
                                  sample.command);
   }
+
+  // The serial shell appends bytes by length, including embedded NULs.
+  String malformed = "stress_mix 1";
+  malformed += '\0';
+  malformed += " extra confirm";
+  Serial.output[0] = '\0';
+  calls = 0;
+  processCommand(malformed);
+  TEST_ASSERT_EQUAL_UINT(0U, calls);
+  TEST_ASSERT_NOT_NULL(std::strstr(Serial.output, MIX_USAGE));
   TEST_ASSERT_TRUE(device.end().ok());
 }

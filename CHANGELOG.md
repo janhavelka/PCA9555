@@ -21,7 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Run configured fixture recovery after completed benchmark warmups, including
   failed commands. Stop dispatch when completion or recovery is uncertain,
   preserve both outcomes and skip any subsequent soak on benchmark anomalies.
-  Require output opt-in for destructive recovery in custom plans.
+  Require output opt-in for destructive recovery in custom plans. Reject
+  embedded CLI line controls and avoid automatic writes after previews.
 - Limit Arduino `stress_mix` to 1 through 10,000 cycles, matching ESP-IDF.
   The HIL fault guard now recognizes the current Arduino `stress 0` warning.
 - Stop recompiling the Arduino framework on every PlatformIO build.

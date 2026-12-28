@@ -2709,12 +2709,10 @@ void processCommand(const String& cmdLine) {
   if (cmd == "stress_mix" || cmd.startsWith("stress_mix ")) {
     String confirmed = cmd;
     if (!requireConfirmation(confirmed, "run mixed read/write/config/polarity stress", CONFIRM_REASON_STRESS)) return;
-    if (confirmed == "stress_mix") {
-      runStressMix(50);
-      return;
-    }
-    int count = 0;
-    if (!parseStressCount(confirmed.c_str() + 11, count)) {
+    int count = 50;
+    // An embedded NUL can hide trailing arguments from the C-string parser.
+    if (std::strlen(confirmed.c_str()) != confirmed.length() ||
+        (confirmed != "stress_mix" && !parseStressCount(confirmed.c_str() + 11, count))) {
       LOGW("Usage: stress_mix <1..%ld> confirm", MAX_STRESS_COUNT);
       return;
     }

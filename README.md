@@ -161,8 +161,10 @@ only the output latch pair.
 | --- | --- |
 | `writePin()`, `togglePin()`, `preloadOutput()` and partial `preloadOutputs()` | Outputs |
 | `setOutputBits()`, `clearOutputBits()`, `toggleOutputBits()` | Outputs |
-| `configureInputBits()` or setting a pin to input | Directions |
-| `configureOutputs()`, `configureOutputBits()` or setting a pin to output | Outputs and directions |
+| `configureInputBits()` | Directions |
+| `configureOutputs()`, `configureOutputBits()` | Outputs and directions |
+| `setDirection()`, `setPinDirection()` | Directions to select input mode, outputs and directions to select output mode |
+| `setConfiguration()`, `setPortConfiguration()` | Outputs if any requested pin is an output, none for all inputs |
 | `setPinPolarity()`, `setInvertBits()`, `clearInvertBits()` | Polarity |
 
 An empty mask checks binding and cooperative ownership, then returns without
@@ -173,9 +175,8 @@ example initializes all three pairs before enabling a pin.
 ```cpp
 using namespace PCA9555;
 
-// Cold start: three complete pair writes establish the whole writable shadow.
-// preloadOutputs() with a full 0xFFFF mask needs no prior shadow, and
-// setConfiguration() to all-inputs enables nothing, so this order is glitch-free.
+// Cold start assumes all pins are inputs after power-on reset.
+// These three complete pair writes establish the whole writable shadow.
 Status status = device.preloadOutputs(0xFFFF, 0xFFFF);              // latches high
 if (status.ok()) status = device.setPolarity(PortData::fromCombined(0x0000));
 if (status.ok()) status = device.setConfiguration(PortData::fromCombined(0xFFFF));

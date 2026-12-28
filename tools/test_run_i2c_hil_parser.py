@@ -291,10 +291,15 @@ def test_stress_zero_matches_only_the_current_cli_warning() -> None:
     for wrong in ("1..1000", "1xx10000", "positive count"):
         result, _ = runner.classify(spec, f"[W] Usage: stress <{wrong}>\n", "prompt")
         assert_equal(result, "FAIL", f"unexpected range {wrong}")
-    result, _ = runner.classify(spec, warning + "Status: I2C_BUS\n", "prompt")
-    assert_equal(result, "FAIL", "hard error overrides rejection")
+    for error in ("Status: I2C_BUS\n", "[E] Unexpected transfer\n"):
+        result, _ = runner.classify(spec, warning + error, "prompt")
+        assert_equal(result, "FAIL", "additional error overrides rejection")
     result, _ = runner.classify(spec, warning, "timeout")
     assert_equal(result, "TIMEOUT", "timeout overrides rejection")
+    # A previous delayed prompt can arrive just ahead of the colored warning.
+    run_script([b"> " + colored.encode() + b"> "], ["stress 0"],
+               plan=["stress 0"], benchmark=None, opt_in=False,
+               extra=["--include-fault-tests"], exit_code=0)
 
 
 def make_fault_snapshot_results(
@@ -708,12 +713,13 @@ def test_uncertain_completion_stops_dispatch_and_reports_pending_recovery() -> N
     for warmups in (0, 3):
         for response, options in [
             (b"Status: I2C_BUS\n", []),
-            (b"still busy\n", ["--allow-idle-completion"]),
+            (b"still busy " + b"x" * 4096 + b"\n", ["--allow-idle-completion"]),
             (OSError("cable disconnected"), []),
         ]:
             data, report, _ = run_script([response], [ALLHIGH], extra=SOAK + options, warmups=warmups)
-            for summary in [json.dumps(data["commands"]), report]:
+            for summary in [json.dumps(data), report]:
                 assert_true("Recovery pending (not sent)" in summary, "show pending recovery")
+                assert_true("x" * 257 not in summary, "bound long serial lines")
             if not warmups:
                 stats, = data["aggregate_stats"]
                 assert_equal(stats["command_counts"], {ALLHIGH: 1}, "no unsent recovery counted")
@@ -721,9 +727,14 @@ def test_uncertain_completion_stops_dispatch_and_reports_pending_recovery() -> N
 
 
 def test_conclusive_evidence_and_framed_review_are_distinct() -> None:
-    data, _, _ = run_script([HIGH_OK[:-2], RECOVER_OK, HIGH_OK, RECOVER_OK],
+    data, _, _ = run_script([HIGH_OK[:-2], RECOVER_OK[:-2], HIGH_OK, RECOVER_OK],
                             [ALLHIGH, RECOVER] * 2, warmups=1, exit_code=0)
-    assert_equal(data["commands"][0]["completion_reason"], "expected_evidence", "delayed prompt")
+    for row in data["commands"][:2]:
+        assert_equal(row["completion_reason"], "expected_evidence", "delayed prompt")
+    data, report, _ = run_script([HIGH_OK, b"Attempting recovery...\n"], [ALLHIGH, RECOVER],
+                                 warmups=0, extra=SOAK + ["--allow-idle-completion"])
+    assert_equal(data["aggregate_stats"][0]["stop_reason"], "recovery_unconfirmed", "incomplete recovery")
+    assert_true("Recovery attempted but unconfirmed" in report, "idle cannot confirm recovery")
     # A custom write with no success classifier still has a correlated prompt.
     command = "stress_mix 2 confirm"
     data, _, _ = run_script([b"unrecognized reply\n> ", RECOVER_OK], [command, RECOVER],
@@ -747,6 +758,73 @@ def test_disconnect_before_recovery_is_pending_and_not_counted() -> None:
     for summary in [json.dumps(data["commands"]), report]:
         assert_true("allhigh confirm: PASS" in summary, "keep primary outcome")
         assert_true("Recovery pending (not sent)" in summary, "distinguish unsent recovery")
+
+
+def test_zero_byte_recovery_write_is_pending() -> None:
+    write = ScriptedSerial.write
+
+    def reject_recovery(ser, data):
+        return 0 if data == b"recover confirm\n" else write(ser, data)
+
+    with patch.object(ScriptedSerial, "write", reject_recovery):
+        data, report, _ = run_script([HIGH_OK], [ALLHIGH], warmups=0, extra=SOAK)
+    stats, = data["aggregate_stats"]
+    assert_equal(stats["completed"], 1, "zero bytes is not a physical recovery")
+    assert_equal(stats["command_counts"], {ALLHIGH: 1}, "exclude unsent recovery")
+    assert_equal(stats["effective_hz"], 8.0, "rate counts only the primary")
+    assert_equal(stats["stop_reason"], "recovery_pending", "zero bytes leaves recovery pending")
+    assert_true("Recovery pending (not sent)" in report, "show the unsent recovery")
+
+
+def test_custom_patterns_need_response_evidence() -> None:
+    plan = [{"command": ALLHIGH, "expected": [r"HIGH\n\Z"], "recovery_command": RECOVER}]
+    data, _, _ = run_script([HIGH_OK, RECOVER_OK], [ALLHIGH, RECOVER], plan=plan,
+                            benchmark=None, extra=["--allow-idle-completion"], exit_code=0)
+    assert_equal(data["commands"][0]["completion_reason"], "prompt", "match against the response body")
+
+    plan[0]["expected"] = [".*"]
+    for stale in (b"> ", b">", b"> \r\n> "):
+        data, report, _ = run_script([stale], [ALLHIGH], plan=plan, benchmark="probe",
+                                     extra=SOAK + ["--allow-idle-completion"])
+        assert_equal(data["commands"][0]["completion_reason"], "idle", "prompt alone is not evidence")
+        for summary in (json.dumps(data["commands"]), report):
+            assert_true("Recovery pending (not sent)" in summary, "idle cannot pass or authorize dispatch")
+
+
+def test_explicit_recovery_after_earlier_soak_failure() -> None:
+    for reply, reason in [(b"", "recovery_unconfirmed"), (BUS_ERROR, "recovery_failed")]:
+        data, report, _ = run_script(
+            [BUS_ERROR, reply], ["probe", RECOVER], benchmark=None,
+            extra=["--soak-duration-s", "30", "--soak-command-mix", "probe,recover confirm",
+                   "--soak-failure-limit", "5", "--soak-interval-s", "0"],
+        )
+        stats, = data["aggregate_stats"]
+        assert_equal(stats["stop_reason"], reason, "explicit recovery must stop the soak")
+        assert_equal(stats["first_anomaly_command"], "probe", "preserve the earlier failure")
+        for summary in (json.dumps(data["commands"]), report):
+            assert_true("recover confirm:" in summary, "explicit recovery failure must be visible")
+
+
+def test_previews_and_line_controls_never_trigger_writes() -> None:
+    preview = b"[W] Confirmation required.\n  Confirmed command: stress_mix 2 confirm\n> "
+    run_script([preview], ["stress_mix 2"], benchmark="stress_mix 2", extra=SOAK)
+    for control in ("\n", "\r", "\x00", "\b", "\x7f"):
+        command = "x" + control + ALLHIGH
+        data, _, _ = run_script([], [], benchmark=command, opt_in=False, extra=SOAK)
+        assert_equal(data["commands"][0]["completion_reason"], "not_sent", "reject CLI edits")
+
+
+def test_invalid_plan_cannot_interrupt_a_destructive_step() -> None:
+    for overrides in (
+        {"expected": ["["]},
+        {"command": "\ud800"},
+        {"recovery_command": "\ud800"},
+        {"recovery_command": RECOVER + "\n" + ALLHIGH},
+    ):
+        plan = [{"command": ALLHIGH, "recovery_command": RECOVER, **overrides}]
+        data, report, _ = run_script([], [], plan=plan, extra=SOAK)
+        assert_equal(data["commands"][0]["completion_reason"], "not_sent", "validate both commands")
+        assert_true("Invalid command plan" in report, "report why the step was rejected")
 
 
 def test_measured_failures_keep_recovery_evidence_and_block_followup() -> None:
@@ -980,7 +1058,7 @@ class StartupSyncSerial(ZeroWaitingSerial):
 
 
 def test_startup_sync_uses_read_only_health_framing() -> None:
-    ser = StartupSyncSerial((b"stale tail\n> ", b"=== Driver Health ===\n", b"State: READY\n> "))
+    ser = StartupSyncSerial((b"[E] Usage: stale tail\n> ", b"=== Driver Health ===\n", b"State: READY\n> "))
     text, reason = runner.synchronize_cli(
         ser,
         prompt="> ",
@@ -991,6 +1069,17 @@ def test_startup_sync_uses_read_only_health_framing() -> None:
     assert_true(ser.flushed, "startup sync command should be flushed")
     assert_equal(reason, "prompt", "startup sync should require health evidence followed by the prompt")
     assert_true("=== Driver Health ===" in text, "startup sync should capture its read-only marker")
+
+    write = ScriptedSerial.write
+
+    def broken_startup(ser, data):
+        written = write(ser, data)
+        ser.reply = b"Status: I2C_BUS\n> "
+        return written
+
+    with patch.object(ScriptedSerial, "write", broken_startup):
+        data, _, _ = run_script([], [], extra=SOAK)
+    assert_equal(data["commands"][0]["serial_result"], "TIMEOUT", "require health before dispatch")
 
 
 def test_read_until_does_not_depend_on_in_waiting() -> None:
@@ -1071,6 +1160,11 @@ def main() -> int:
         test_uncertain_completion_stops_dispatch_and_reports_pending_recovery,
         test_conclusive_evidence_and_framed_review_are_distinct,
         test_disconnect_before_recovery_is_pending_and_not_counted,
+        test_zero_byte_recovery_write_is_pending,
+        test_custom_patterns_need_response_evidence,
+        test_explicit_recovery_after_earlier_soak_failure,
+        test_previews_and_line_controls_never_trigger_writes,
+        test_invalid_plan_cannot_interrupt_a_destructive_step,
         test_measured_failures_keep_recovery_evidence_and_block_followup,
         test_setup_and_benchmark_never_add_spurious_recovery,
         test_fail_verdict_maps_to_nonzero_exit,

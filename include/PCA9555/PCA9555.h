@@ -169,8 +169,9 @@ static constexpr uint8_t MAX_READ_INPUTS_TRANSACTIONS = 2U;
 /// Exactly-once terminal evidence retained by a cooperative operation.
 /// outcome and status describe the whole operation, including input read and
 /// pointer cleanup. For APPLY_IMAGE, a terminal READ_INPUTS or POINTER_PARK
-/// phase is reached only after all writable pairs were read back and matched;
-/// completedPairs and mismatchPairs retain that independently useful evidence.
+/// phase is reached only after all writable pairs were read back and matched.
+/// Check terminalPhase as well as completedPairs and mismatchPairs because
+/// successful writes set their completion bits before verification.
 struct OperationResult {
   uint32_t requestId = 0;  ///< Exact caller-supplied correlation ID.
   OperationKind kind = OperationKind::NONE;  ///< Admitted operation type.
@@ -252,15 +253,19 @@ class PCA9555 {
   const Config& getConfig() const { return _config; }
 
   /// Perform one raw, nonzero command-byte write without changing health counters.
+  /// Only an address NACK reported by the adapter maps to Err::DEVICE_NOT_FOUND.
+  /// A transport unable to distinguish the failing phase may report Err::I2C_BUS.
   Status probe();
   /// Read both Configuration registers and report whether they match POR defaults.
   Status checkPorDefaults(PortData& observedDirections);
-  /// Advanced synchronous writable-register snapshot. This performs at most
-  /// three callbacks and can block for up to 3 * Config::i2cTimeoutMs. Use
-  /// startVerifyImage() when the external owner needs transaction budgeting.
-  /// On failure, register values, validPairs, and mismatchPairs contain only
-  /// pairs read during this invocation. uncertainPairs is driver-wide evidence
-  /// at return time and can include pairs not valid in this sample.
+  /// Read a synchronous writable-register snapshot in zero to three callbacks.
+  /// Err::NOT_INITIALIZED and Err::BUSY due to an active operation leave
+  /// observed unchanged and perform no I2C. A transfer failure returns a partial
+  /// snapshot. Only pairs read successfully in this call are valid and can
+  /// contribute to mismatchPairs. In both partial and complete snapshots,
+  /// uncertainPairs is driver-wide and can include pairs outside validPairs.
+  /// This can block for up to 3 * Config::i2cTimeoutMs. Use startVerifyImage()
+  /// when the external owner needs transaction budgeting.
   Status readObservedState(ObservedState& observed);
   /// Return the latest retained hardware observations.
   const ObservedState& lastObservedState() const { return _observed; }
@@ -274,7 +279,9 @@ class PCA9555 {
                          uint32_t nowMs, uint32_t timeoutMs);
   /// Admit a bounded readback comparison against a complete caller image.
   /// Admission performs zero I2C and returns Err::IN_PROGRESS on success.
-  /// Reads only; it does not touch the input ports or the command pointer.
+  /// During a complete verification, polling selects register pairs with
+  /// command bytes 0x02, 0x04 and 0x06, changing the command pointer.
+  /// It skips input reads and pointer parking.
   Status startVerifyImage(uint32_t requestId, const RegisterImage& expected,
                           uint32_t nowMs, uint32_t timeoutMs);
   /// Admit an exclusive two-port input read and required pointer park.

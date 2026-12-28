@@ -10,6 +10,9 @@ import re
 import sys
 import tempfile
 from collections.abc import Callable
+from contextlib import redirect_stdout
+from io import StringIO
+from unittest.mock import patch
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -275,6 +278,23 @@ def test_expected_rejection_classification_is_fail_closed() -> None:
     assert_equal(result, "FAIL", "an additional Usage failure must not be hidden")
     result, _ = runner.classify(spec, transcript, "timeout")
     assert_equal(result, "TIMEOUT", "timeout must dominate expected rejection")
+
+
+def test_stress_zero_matches_only_the_current_cli_warning() -> None:
+    spec = next(item for item in runner.FAULT_GUARD_COMMANDS if item.command == "stress 0")
+    warning = "[W] Usage: stress <1..10000>\n"
+    colored = "\x1b[33m[W]\x1b[0m Usage: stress <1..10000>\r\n"
+    assert_equal(runner.strip_ansi(colored), warning, "normalized Arduino output")
+    result, evidence = runner.classify(spec, warning, "prompt")
+    assert_equal(result, "PASS", "zero-count guard should match actual usage")
+    assert_equal(evidence, [warning.strip()], "keep rejection evidence")
+    for wrong in ("1..1000", "1xx10000", "positive count"):
+        result, _ = runner.classify(spec, f"[W] Usage: stress <{wrong}>\n", "prompt")
+        assert_equal(result, "FAIL", f"unexpected range {wrong}")
+    result, _ = runner.classify(spec, warning + "Status: I2C_BUS\n", "prompt")
+    assert_equal(result, "FAIL", "hard error overrides rejection")
+    result, _ = runner.classify(spec, warning, "timeout")
+    assert_equal(result, "TIMEOUT", "timeout overrides rejection")
 
 
 def make_fault_snapshot_results(
@@ -573,6 +593,209 @@ def test_aggregate_destructive_failure_runs_recovery_before_stopping() -> None:
     assert_equal(stats.first_anomaly_result, "FAIL", "first anomaly result")
 
 
+ALLHIGH = "allhigh confirm"
+RECOVER = "recover confirm"
+HIGH_OK = b"All 16 pins set to OUTPUT HIGH\r\n> "
+RECOVER_OK = b"Attempting recovery...\r\nStatus: OK\r\n> "
+BUS_ERROR = b"Status: I2C_BUS\r\n> "
+SOAK = ["--soak-duration-s", "1", "--soak-max-commands", "1", "--soak-command-mix", "health"]
+
+
+class ScriptedSerial:
+    """Supply one reply per write and advance a deterministic host clock."""
+
+    def __init__(self, replies, disconnect_after):
+        self.replies = iter([b"=== Driver Health ===\r\n> ", *replies])
+        self.disconnect_after = disconnect_after
+        self.writes = []
+        self.now = 0.0
+        self.reply = b""
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def write(self, data):
+        self.writes.append(data)
+        self.reply = next(self.replies, b"")
+        return len(data)
+
+    def reset_input_buffer(self):
+        if self.disconnect_after == len(self.writes) - 1:  # Exclude startup.
+            raise OSError("port lost before dispatch")
+
+    def flush(self):
+        pass
+
+    def read(self, size):
+        self.now += 0.125
+        reply, self.reply = self.reply, b""
+        if isinstance(reply, OSError):
+            raise reply
+        return reply
+
+    def close(self):
+        pass
+
+
+def run_script(replies, commands, *, extra=(), benchmark=ALLHIGH, opt_in=True,
+               warmups=3, plan=(), exit_code=1, disconnect_after=None):
+    ser = ScriptedSerial(replies, disconnect_after)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp) / "plan.json"
+        path.write_text(json.dumps(plan), encoding="utf-8")
+        argv = ["--port", "FAKE", "--commands", str(path), "--out", tmp, *extra]
+        if opt_in:
+            argv.append("--include-output-tests")
+        if benchmark:
+            argv.extend(["--benchmark-command", benchmark, "--benchmark-count", "1",
+                         "--benchmark-warmup", str(warmups)])
+        with (
+            redirect_stdout(StringIO()),
+            patch.object(runner, "import_serial_module", return_value=object()),
+            patch.object(runner, "open_serial_with_retries", return_value=ser),
+            patch.object(runner, "time", ser),
+            patch.object(runner, "git_output", return_value="test"),
+            patch.object(runner, "read_until", wraps=runner.read_until) as read,
+        ):
+            code = runner.run(argv)
+        expected = [b"\nhealth\n", *((cmd + "\n").encode() for cmd in commands)]
+        assert_equal(ser.writes, expected, "exact serial dispatch including startup")
+        assert_equal(code, exit_code, "runner exit status")
+        log_dir = next(path.parent.glob("i2c_*"))
+        data = json.loads((log_dir / "summary.json").read_text(encoding="utf-8"))
+        report = (log_dir / "summary.md").read_text(encoding="utf-8")
+        timeouts = [call.kwargs["timeout_s"] for call in read.call_args_list[1:]]
+        return data, report, timeouts
+
+
+def test_warmups_recover_each_time_and_do_not_affect_measurements() -> None:
+    data, _, timeouts = run_script(
+        [HIGH_OK, RECOVER_OK] * 4, [ALLHIGH, RECOVER] * 4,
+        extra=["--timeout-s", "25"], exit_code=0,
+    )
+    assert_equal(timeouts, [25.0] * 8, "override on all primary and recovery commands")
+    rows = data["commands"]
+    assert_equal(len(rows), 7, "three warmup pairs and one aggregate")
+    assert_true(all(row["classifier"].startswith("warmup:") for row in rows[:-1]), "warmup labels")
+    stats, = data["aggregate_stats"]
+    assert_equal(stats["command_counts"], {ALLHIGH: 1, RECOVER: 1}, "one measured pair")
+    assert_equal(stats["completed"], 2, "measured commands include recovery")
+    assert_equal(stats["elapsed_s"], 0.25, "exclude warmup time")
+    assert_equal(stats["effective_hz"], 8.0, "measured rate")
+    assert_equal(stats["mean_latency_s"], 0.125, "measured latency")
+
+
+def test_warmup_records_both_outcomes_and_stops_before_soak() -> None:
+    for primary, primary_status in [(HIGH_OK, "PASS"), (BUS_ERROR, "FAIL")]:
+        for recovery, status in [(RECOVER_OK, "PASS"), (BUS_ERROR, "FAIL"), (b"", "TIMEOUT")]:
+            if primary == HIGH_OK and recovery == RECOVER_OK:
+                continue
+            data, report, _ = run_script([primary, recovery], [ALLHIGH, RECOVER], extra=SOAK)
+            assert_equal([row["serial_result"] for row in data["commands"]],
+                         [primary_status, status], "separate warmup outcomes")
+            assert_equal(data["aggregate_stats"], [], "skip measurement and soak")
+            assert_true("Warmup 1" in report, "identify the failed warmup")
+            assert_true(f"{ALLHIGH}: {primary_status}" in report, "show primary in Markdown")
+            assert_true(f"{RECOVER}: {status}" in report, "show recovery in Markdown")
+            if status == "TIMEOUT":
+                assert_true("Recovery attempted but unconfirmed" in report, "recovery timeout")
+
+
+def test_uncertain_completion_stops_dispatch_and_reports_pending_recovery() -> None:
+    for warmups in (0, 3):
+        for response, options in [
+            (b"Status: I2C_BUS\n", []),
+            (b"still busy\n", ["--allow-idle-completion"]),
+            (OSError("cable disconnected"), []),
+        ]:
+            data, report, _ = run_script([response], [ALLHIGH], extra=SOAK + options, warmups=warmups)
+            for summary in [json.dumps(data["commands"]), report]:
+                assert_true("Recovery pending (not sent)" in summary, "show pending recovery")
+            if not warmups:
+                stats, = data["aggregate_stats"]
+                assert_equal(stats["command_counts"], {ALLHIGH: 1}, "no unsent recovery counted")
+                assert_equal(stats["completed"], 1, "one physical attempt")
+
+
+def test_conclusive_evidence_and_framed_review_are_distinct() -> None:
+    data, _, _ = run_script([HIGH_OK[:-2], RECOVER_OK, HIGH_OK, RECOVER_OK],
+                            [ALLHIGH, RECOVER] * 2, warmups=1, exit_code=0)
+    assert_equal(data["commands"][0]["completion_reason"], "expected_evidence", "delayed prompt")
+    # A custom write with no success classifier still has a correlated prompt.
+    command = "stress_mix 2 confirm"
+    data, _, _ = run_script([b"unrecognized reply\n> ", RECOVER_OK], [command, RECOVER],
+                            benchmark=command, extra=SOAK)
+    assert_equal(data["commands"][0]["serial_result"], "SERIAL_OK_OR_REVIEW", "review retained")
+    assert_equal(data["aggregate_stats"], [], "review stops benchmark and soak")
+    for stale in (b"> ", b"> \r\n> \r\n> "):
+        data, report, _ = run_script([stale], [command], benchmark=command, extra=SOAK)
+        assert_equal(data["commands"][0]["serial_result"], "TIMEOUT", "prompt alone is stale")
+        assert_true("Recovery pending (not sent)" in report, "no recovery on stale prompts")
+
+
+def test_disconnect_before_recovery_is_pending_and_not_counted() -> None:
+    data, report, _ = run_script(
+        [HIGH_OK], [ALLHIGH], warmups=0, disconnect_after=1, extra=SOAK,
+    )
+    stats, = data["aggregate_stats"]
+    assert_equal(stats["completed"], 1, "only primary reached the port")
+    assert_equal(stats["command_counts"], {ALLHIGH: 1}, "no phantom recovery")
+    assert_equal(stats["stop_reason"], "recovery_pending", "lost port must stop dispatch")
+    for summary in [json.dumps(data["commands"]), report]:
+        assert_true("allhigh confirm: PASS" in summary, "keep primary outcome")
+        assert_true("Recovery pending (not sent)" in summary, "distinguish unsent recovery")
+
+
+def test_measured_failures_keep_recovery_evidence_and_block_followup() -> None:
+    data, report, _ = run_script([BUS_ERROR, RECOVER_OK], [ALLHIGH, RECOVER], warmups=0, extra=SOAK)
+    assert_equal(data["aggregate_stats"][0]["failures"], 1, "primary remains failed")
+    assert_true("recover confirm: PASS" in report, "measured recovery reported")
+    # Saturate normal evidence and create a second failure after an earlier anomaly.
+    failures = b"Status: I2C_BUS\n[FAIL]\nFAILED\nfail=1\nfailed=1\n> "
+    for recovery in (BUS_ERROR, b"", OSError("port lost")):
+        data, report, _ = run_script(
+            [BUS_ERROR, RECOVER_OK, failures, recovery], [ALLHIGH, RECOVER] * 2,
+            benchmark=None, extra=["--soak-duration-s", "30", "--soak-command-mix", ALLHIGH,
+                                   "--soak-failure-limit", "5", "--soak-interval-s", "0"],
+        )
+        stats, = data["aggregate_stats"]
+        assert_equal(stats["completed"], 4, "failed recovery must stop soak")
+        assert_equal(stats["failures"], 3, "primary and recovery failures counted")
+        for summary in (json.dumps(data["commands"]), report):
+            assert_true("allhigh confirm: FAIL" in summary, "retain primary detail")
+            assert_true("recover confirm:" in summary, "retain recovery despite truncation")
+            if recovery != BUS_ERROR:
+                assert_true("Recovery attempted but unconfirmed" in summary, "recovery uncertainty")
+
+
+def test_setup_and_benchmark_never_add_spurious_recovery() -> None:
+    data, _, _ = run_script([], [], opt_in=False, exit_code=0)
+    assert_equal(data["commands"][0]["serial_result"], "SKIPPED_UNSAFE", "opt-in required")
+    run_script([b"Status: OK\n> "] * 4, ["probe"] * 4, benchmark="probe", exit_code=0)
+    run_script([RECOVER_OK] * 4, [RECOVER] * 4, benchmark=RECOVER, exit_code=0)
+    run_script([HIGH_OK, RECOVER_OK], [ALLHIGH, RECOVER], benchmark=None, plan=[ALLHIGH], exit_code=0)
+    run_script([b""], [ALLHIGH], plan=[ALLHIGH, "health"], extra=SOAK)
+    manual = {"command": ALLHIGH, "operator_check": True, "recovery_command": RECOVER}
+    data, _, _ = run_script([], [], plan=[manual, ALLHIGH], benchmark=None, opt_in=False, exit_code=0)
+    assert_equal([row["serial_result"] for row in data["commands"]],
+                 ["OPERATOR_CHECK_REQUIRED", "SKIPPED_UNSAFE", "SKIPPED_UNSAFE"],
+                 "manual and opted-out steps must never dispatch")
+    probe = {"command": "probe", "expected": ["Status: OK"], "recovery_command": RECOVER}
+    data, _, _ = run_script([], [], plan=[probe], benchmark=None, opt_in=False, exit_code=0)
+    assert_equal(data["skipped_opt_in_commands"], ["probe", RECOVER], "gate the whole pair")
+    run_script([b"Status: OK\n> ", RECOVER_OK], ["probe", RECOVER], plan=[probe],
+               benchmark=None, exit_code=0)
+    explicit = {"command": RECOVER, "expected": ["Status: OK"], "recovery_command": RECOVER}
+    run_script([RECOVER_OK], [RECOVER], plan=[explicit], benchmark=None, exit_code=0)
+    run_script([BUS_ERROR], [RECOVER], plan=[explicit, "health"], benchmark=None)
+    mislabeled = {"command": ALLHIGH, "destructive": False, "requires_opt_in": "--include-soak"}
+    run_script([], [], plan=[mislabeled], benchmark=None, extra=["--include-soak"],
+               opt_in=False, exit_code=0)
+
+
 def test_fail_verdict_maps_to_nonzero_exit() -> None:
     assert_equal(runner.exit_code_for_verdict("FAIL"), 1, "FAIL verdict must fail the process")
     assert_equal(runner.exit_code_for_verdict("OPERATOR_REVIEW_REQUIRED"), 0, "manual-review verdict remains usable")
@@ -831,6 +1054,7 @@ def main() -> int:
         test_raw_write_dynamic_specs_match_driver_range,
         test_fault_guard_plan_is_explicit_and_opt_in,
         test_expected_rejection_classification_is_fail_closed,
+        test_stress_zero_matches_only_the_current_cli_warning,
         test_fault_guard_snapshot_invariant,
         test_text_command_file_uses_dynamic_specs,
         test_recovery_spec_uses_dynamic_expected_patterns,
@@ -842,6 +1066,13 @@ def main() -> int:
         test_aggregate_result_flags_review_counts,
         test_aggregate_result_flags_fail_counts,
         test_aggregate_destructive_failure_runs_recovery_before_stopping,
+        test_warmups_recover_each_time_and_do_not_affect_measurements,
+        test_warmup_records_both_outcomes_and_stops_before_soak,
+        test_uncertain_completion_stops_dispatch_and_reports_pending_recovery,
+        test_conclusive_evidence_and_framed_review_are_distinct,
+        test_disconnect_before_recovery_is_pending_and_not_counted,
+        test_measured_failures_keep_recovery_evidence_and_block_followup,
+        test_setup_and_benchmark_never_add_spurious_recovery,
         test_fail_verdict_maps_to_nonzero_exit,
         test_serial_anomaly_maps_to_nonzero_exit_without_failing_manual_rows,
         test_dry_run_artifacts_include_classifier_and_timing_options,

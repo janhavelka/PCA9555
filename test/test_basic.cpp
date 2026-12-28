@@ -948,7 +948,14 @@ void test_apply_reports_failure_at_every_phase_without_hidden_retry() {
     TEST_ASSERT_EQUAL_HEX8(COMPLETED_BEFORE_FAILURE[failedPhase],
                            result.completedPairs);
     TEST_ASSERT_EQUAL(failedPhase >= 6U, result.cleanupAttempted);
+    if (result.terminalPhase == OperationPhase::VERIFY_OUTPUTS) {
+      // The writes set every completion bit before any successful readback.
+      TEST_ASSERT_EQUAL_HEX8(PAIR_ALL_WRITABLE, result.completedPairs);
+      TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, result.mismatchPairs);
+      TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, result.observed.validPairs);
+    }
     if (failedPhase >= 6U) {
+      TEST_ASSERT_TRUE(result.observed.valid(PAIR_ALL_WRITABLE));
       TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OperationKind::APPLY_IMAGE),
                               static_cast<uint8_t>(result.kind));
       TEST_ASSERT_EQUAL_HEX8(
@@ -1010,10 +1017,41 @@ void test_verify_reports_failure_at_every_phase_and_retains_completed_pairs() {
   clearTransactions(successBus);
   TEST_ASSERT_TRUE(
       successDevice.startVerifyImage(711U, expected, 21U, 100U).inProgress());
+  TEST_ASSERT_EQUAL_UINT(0U, successBus.transactionCount);
   uint8_t used = 0U;
   TEST_ASSERT_TRUE(successDevice.pollOperation(711U, 21U, 3U, used).ok());
+  TEST_ASSERT_EQUAL_UINT(3U, successBus.transactionCount);
+  for (size_t i = 0U; i < 3U; ++i) {
+    assertTransaction(successBus, i, 'R', REGS[i]);
+  }
   const OperationResult success = takeResult(successDevice, 711U);
   TEST_ASSERT_EQUAL_HEX8(PAIR_ALL_WRITABLE, success.completedPairs);
+}
+
+void test_read_observed_state_rejection_leaves_caller_sample_untouched() {
+  FakeBus bus;
+  PCA9555::PCA9555 device;
+  const ObservedState prior{image(), 0x1357U, PAIR_ALL, PAIR_OUTPUTS,
+                            PAIR_POLARITY, 42U};
+  const auto checkRejection = [&](Err expected) {
+    ObservedState sample = prior;
+    TEST_ASSERT_TRUE(device.readObservedState(sample).is(expected));
+    TEST_ASSERT_EQUAL_HEX16(prior.registers.outputs, sample.registers.outputs);
+    TEST_ASSERT_EQUAL_HEX16(prior.registers.polarity, sample.registers.polarity);
+    TEST_ASSERT_EQUAL_HEX16(prior.registers.directions, sample.registers.directions);
+    TEST_ASSERT_EQUAL_HEX16(prior.inputs, sample.inputs);
+    TEST_ASSERT_EQUAL_HEX8(prior.validPairs, sample.validPairs);
+    TEST_ASSERT_EQUAL_HEX8(prior.mismatchPairs, sample.mismatchPairs);
+    TEST_ASSERT_EQUAL_HEX8(prior.uncertainPairs, sample.uncertainPairs);
+    TEST_ASSERT_EQUAL_UINT32(prior.observedAtMs, sample.observedAtMs);
+    TEST_ASSERT_EQUAL_UINT32(0U, busTraffic(bus));
+  };
+  checkRejection(Err::NOT_INITIALIZED);
+  TEST_ASSERT_TRUE(device.bind(makeConfig(bus)).ok());
+  TEST_ASSERT_TRUE(device.startReadInputs(712U, 0U, 100U).inProgress());
+  checkRejection(Err::BUSY);
+  TEST_ASSERT_TRUE(device.cancelOperation(712U).ok());
+  (void)takeResult(device, 712U);
 }
 
 void test_read_observed_state_failure_returns_only_current_partial_evidence() {
@@ -1646,6 +1684,19 @@ void test_nonzero_idempotent_cached_updates_reassert_and_report_transport_status
                           static_cast<uint8_t>(device.state()));
   TEST_ASSERT_EQUAL_UINT8(1U, device.consecutiveFailures());
   TEST_ASSERT_TRUE(device.lastError().is(Err::I2C_BUS));
+}
+
+void test_full_preload_alone_establishes_the_shadow_needed_for_write_pin() {
+  FakeBus bus;
+  PCA9555::PCA9555 device;
+  TEST_ASSERT_TRUE(device.bind(makeConfig(bus)).ok());
+  TEST_ASSERT_TRUE(device.preloadOutputs(1U, 1U).is(Err::SHADOW_INVALID));
+  TEST_ASSERT_EQUAL_UINT32(0U, busTraffic(bus));
+  TEST_ASSERT_TRUE(device.preloadOutputs(0xFFFFU, 0xA55AU).ok());
+  TEST_ASSERT_EQUAL_HEX8(PAIR_OUTPUTS, device.shadowValidPairs());
+  TEST_ASSERT_TRUE(device.writePin(Pin::P00, Level::HIGH_LEVEL).ok());
+  TEST_ASSERT_EQUAL_HEX8(0x5B, bus.regs[cmd::REG_OUTPUT_PORT_0]);
+  TEST_ASSERT_EQUAL_HEX8(0xA5, bus.regs[cmd::REG_OUTPUT_PORT_1]);
 }
 
 void test_empty_masks_need_no_shadow_and_respect_normal_guards() {
@@ -2670,6 +2721,8 @@ void test_wire_init_reports_begin_failure() {
   TEST_ASSERT_TRUE(transport::initWire(8, 9, 400000U, 50U));
 }
 
+void test_cli_stress_admission();
+
 int main() {
   UNITY_BEGIN();
 
@@ -2693,6 +2746,7 @@ int main() {
   RUN_TEST(test_cancel_and_explicit_timeout_after_apply_phase_preserve_partial_evidence);
   RUN_TEST(test_apply_reports_failure_at_every_phase_without_hidden_retry);
   RUN_TEST(test_verify_reports_failure_at_every_phase_and_retains_completed_pairs);
+  RUN_TEST(test_read_observed_state_rejection_leaves_caller_sample_untouched);
   RUN_TEST(test_read_observed_state_failure_returns_only_current_partial_evidence);
   RUN_TEST(test_verify_reports_exact_pair_mismatches_without_changing_expected_state);
   RUN_TEST(test_ambiguous_output_write_is_terminal_and_never_replayed);
@@ -2711,6 +2765,7 @@ int main() {
   RUN_TEST(test_verify_caller_mismatch_preserves_a_truthful_protocol_shadow);
   RUN_TEST(test_verify_matching_external_image_reconciles_observation_and_shadow);
   RUN_TEST(test_nonzero_idempotent_cached_updates_reassert_and_report_transport_status);
+  RUN_TEST(test_full_preload_alone_establishes_the_shadow_needed_for_write_pin);
   RUN_TEST(test_empty_masks_need_no_shadow_and_respect_normal_guards);
   RUN_TEST(test_full_pair_rewrite_clears_mismatch_and_uncertainty_evidence);
   RUN_TEST(test_rejected_pair_reads_preserve_observations_until_a_callback_fails);
@@ -2747,6 +2802,7 @@ int main() {
   RUN_TEST(test_wire_read_adapter_reports_command_phase_evidence);
   RUN_TEST(test_wire_adapter_probe_reports_address_nack_and_stays_health_neutral);
   RUN_TEST(test_wire_init_reports_begin_failure);
+  RUN_TEST(test_cli_stress_admission);
 
   return UNITY_END();
 }

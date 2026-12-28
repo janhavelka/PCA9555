@@ -22,8 +22,8 @@ validation are still required before a field-readiness claim.
 - Plain register APIs are synchronous and use one callback. Input APIs use at
   most two callbacks for read plus pointer park. Safe direction APIs use at
   most two callbacks for latch preload plus direction write.
-  `readObservedState()` is the one synchronous exception: it uses three
-  callbacks and can block for up to three callback timeouts.
+  `readObservedState()` uses up to three callbacks and can block for up to
+  three callback timeouts.
 - Compound apply, verify, and input-read work has one fixed cooperative
   operation slot with a caller-supplied request ID, admission time,
   whole-operation timeout, and transfer budget.
@@ -105,6 +105,14 @@ if (!status.ok()) {
 }
 ```
 
+`probe()` sends one command byte (`0x06`) without updating health. It returns
+`DEVICE_NOT_FOUND` only when the adapter reports a proven address NACK. On the
+pinned Arduino-ESP32 3.3.11 with ESP-IDF 5.5.5, an absent device can produce
+Wire result 4 (`I2C_BUS`) on this nonempty write. A bus error alone cannot
+establish absence. The Arduino scanner uses an empty Wire write for an
+address-only check. The native ESP-IDF example calls `i2c_master_probe()`
+directly for its address checks.
+
 For a successful write, report the complete transmitted byte count; the driver
 then classifies the write as committed. On a register-write failure, report
 `WriteEffect::NOT_ATTEMPTED` only when the adapter proves that no register data
@@ -145,10 +153,22 @@ the same distinction explicitly.
 
 ## Typed synchronous APIs
 
-A fresh `bind()` performs no I2C, so the driver holds no protocol shadow yet and
-every cached read-modify-write helper fails with `SHADOW_INVALID` until each
-writable pair has been established by one complete pair write. Establish all
-three pairs first; only then are the per-pin helpers usable.
+A fresh `bind()` leaves the protocol shadow empty. Each cached update needs a
+valid, certain shadow for the pairs it uses. For example, `writePin()` needs
+only the output latch pair.
+
+| Update | Required shadow |
+| --- | --- |
+| `writePin()`, `togglePin()`, `preloadOutput()` and partial `preloadOutputs()` | Outputs |
+| `setOutputBits()`, `clearOutputBits()`, `toggleOutputBits()` | Outputs |
+| `configureInputBits()` or setting a pin to input | Directions |
+| `configureOutputs()`, `configureOutputBits()` or setting a pin to output | Outputs and directions |
+| `setPinPolarity()`, `setInvertBits()`, `clearInvertBits()` | Polarity |
+
+An empty mask checks binding and cooperative ownership, then returns without
+requiring a shadow or using I2C. A full `preloadOutputs(0xFFFF, values)`
+supplies the entire latch pair and needs no prior shadow. The following
+example initializes all three pairs before enabling a pin.
 
 ```cpp
 using namespace PCA9555;
@@ -175,18 +195,16 @@ if (!status.ok()) {
 }
 ```
 
-`startApplyImage()` is the equivalent cold start for an owner that wants the
-readback verified in the same bounded operation; it also establishes all three
-pairs. Either bootstrap is required — reads never establish the shadow.
+Use `startApplyImage()` to write and verify a complete caller-owned image
+cooperatively. If the device may already hold that image, poll an operation
+started with `startVerifyImage()` to establish each matching pair as it is
+read back. Ordinary reads can invalidate a shadow on mismatch but never
+adopt device values as caller intent.
 
 The `Pin` names match the data sheet: `P00` through `P07`, then `P10` through
 `P17`. A `PinMask` uses bit 0 for P00 and bit 15 for P17. Helpers such as
 `pinMask()`, `portOf()`, `bitOf()`, `isOutput()`, and `levelFor()` keep mapping
 logic out of application code.
-
-Cached read-modify-write helpers require a valid, certain shadow for the
-affected register pair. If it is missing or uncertain they fail explicitly;
-apply and verify a complete caller-owned `RegisterImage` instead of guessing.
 
 ## Cooperative operations
 
@@ -250,13 +268,20 @@ the primary result; cleanup outcome is reported separately in
 polled at or after the stored operation deadline; an explicit earlier
 `timeoutOperation()` request does not set it.
 
-`OperationResult::outcome` and `status` describe the entire operation, not just
-the writable image. An apply operation reaches `READ_INPUTS` or `POINTER_PARK`
-only after all three writable pairs were read back and matched. Therefore, even
-when the later input/cleanup work fails, callers can avoid an unnecessary
-re-apply when `kind == APPLY_IMAGE`, all `PAIR_ALL_WRITABLE` bits are present in
-`completedPairs`, and `mismatchPairs == PAIR_NONE`; the primary and cleanup
-fields still report why the whole operation failed.
+`OperationResult::outcome` and `status` describe the entire operation. If an
+apply fails, the terminal result still proves the writable image was read
+back and matched when all four conditions hold.
+
+- `kind == APPLY_IMAGE`
+- `terminalPhase` is `READ_INPUTS` or `POINTER_PARK`
+- `(completedPairs & PAIR_ALL_WRITABLE) == PAIR_ALL_WRITABLE`
+- `mismatchPairs == PAIR_NONE`
+
+Check the phase because writes set the completion bits before readback.
+Even failure on the first verification read can leave all writable bits set
+and no mismatch recorded. A later input or park error still requires attention.
+Inspect `status`, `cleanupAttempted`, `cleanupStatus` and `cleanupRequired` before
+deciding how to proceed.
 
 A terminal result remains pending until taken exactly once. While work is
 active or a result is pending, new operation admission and binding replacement
@@ -275,8 +300,8 @@ that cleanup its bounded poll.
 ## Register state and write ambiguity
 
 `RegisterImage` is caller-owned desired state. The driver's internal shadow is
-only protocol state established by complete, certain pair writes or a successful
-apply/explicit verify against a complete caller image. `ObservedState` is
+protocol state established per pair by a complete, certain write or matching
+readback during explicit apply or verify. `ObservedState` is
 readback evidence and never becomes caller intent implicitly.
 
 Relevant evidence is explicit:
@@ -371,6 +396,10 @@ Version 3.0.0 is a breaking release:
 - `examples/espidf_basic` is a native ESP-IDF example with no Arduino facade.
 - `examples/common` is example-only glue, not library API or a production bus
   manager.
+
+Both CLIs accept 1 through 10,000 cycles for `stress` (default 10) and
+`stress_mix` (default 50). Mixed stress drives outputs and requires a final
+`confirm` token.
 
 The CLI raw-write commands `wreg` and `wregs` accept only Output and Polarity
 register starts `2` through `5`. Configuration registers `6` and `7` are

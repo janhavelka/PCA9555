@@ -9,12 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Clarified shadow prerequisites, verification register selection, proof of
+  applied writes, snapshot rejection behavior and the limits of Arduino
+  address diagnostics.
 - Unified author, copyright and contact metadata: THYMOS Solution s.r.o., Jan Havelka, info@thymos.cz.
 - Clarified the published release status and corrected changelog comparisons
   to use the latest published release as their baseline.
 
 ### Fixed
 
+- Run configured fixture recovery after completed benchmark warmups, including
+  failed commands. Stop dispatch when completion or recovery is uncertain,
+  preserve both outcomes and skip any subsequent soak on benchmark anomalies.
+  Require output opt-in for destructive recovery in custom plans.
+- Limit Arduino `stress_mix` to 1 through 10,000 cycles, matching ESP-IDF.
+  The HIL fault guard now recognizes the current Arduino `stress 0` warning.
 - Stop recompiling the Arduino framework on every PlatformIO build.
   `generate_version.py` now also runs as a `post:` script and adds the build
   time and commit to project sources only. Without the `post:` entry it warns

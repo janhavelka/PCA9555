@@ -167,6 +167,13 @@ NACK through the Arduino adapter.
 An adapter-level native test now proves Wire result 2 becomes
 `DEVICE_NOT_FOUND` through `probe()` without changing health evidence.
 
+**Qualification, 2026-12-28.** The stub injects Wire results 2 and 4. On
+Arduino-ESP32 3.3.11 with ESP-IDF 5.5.5, the one-byte command takes the
+transmit path. An absent device can yield result 4 (`I2C_BUS`). Only the
+scanner's empty write takes the address-only probe path through Wire.
+See the [audit review](audit-review.md) for the framework evidence. A
+physical disconnect test remains open.
+
 ### O7 — lagging nested uncertainty
 
 **Confirmed.** `_uncertainPairs` remains authoritative, while the public nested

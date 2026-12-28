@@ -7,7 +7,6 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
-#include <limits>
 #include "examples/common/CliStyle.h"
 #include "examples/common/Log.h"
 #include "examples/common/BoardConfig.h"
@@ -48,7 +47,7 @@ struct StressStats {
 StressStats stressStats;
 int stressRemaining = 0;
 static constexpr uint32_t STRESS_PROGRESS_UPDATES = 10U;
-/// Upper bound for `stress N`, matching the native ESP-IDF CLI.
+/// Both stress commands share the native ESP-IDF CLI limit.
 static constexpr long MAX_STRESS_COUNT = 10000L;
 static constexpr uint32_t SERIAL_TX_TIMEOUT_MS = 20U;
 
@@ -226,6 +225,16 @@ bool parseLongToken(const char*& text, long& value) {
 
   text = skipWhitespace(end);
   value = parsed;
+  return true;
+}
+
+bool parseStressCount(const char* args, int& count) {
+  long parsed = 0;
+  if (!parseLongToken(args, parsed) || hasTrailingArgs(args) ||
+      parsed <= 0 || parsed > MAX_STRESS_COUNT) {
+    return false;
+  }
+  count = static_cast<int>(parsed);
   return true;
 }
 
@@ -2228,7 +2237,7 @@ void printHelp() {
   cli::printHelpItem("verbose [0|1]", "Enable/disable verbose output");
   cli::printHelpItem("selftest [confirm]", "Run guarded mutating API self-test incl. readback, masks, direction, and polarity");
   cli::printHelpItem("stress [N]", "Run N readInputs cycles (1..10000, default 10)");
-  cli::printHelpItem("stress_mix [N] [confirm]", "Run N mixed read/write/config/polarity/mask cycles (default 50)");
+  cli::printHelpItem("stress_mix [N] [confirm]", "Run N mixed read/write/config/polarity/mask cycles (1..10000, default 50)");
 }
 
 // ============================================================================
@@ -2704,16 +2713,11 @@ void processCommand(const String& cmdLine) {
       runStressMix(50);
       return;
     }
-    const char* cursor = confirmed.c_str() + 11;
-    long parsedCount = 0;
-    if (!parseLongToken(cursor, parsedCount) ||
-        hasTrailingArgs(cursor) ||
-        parsedCount <= 0 ||
-        parsedCount > std::numeric_limits<int>::max()) {
-      LOGW("Usage: stress_mix <positive count>");
+    int count = 0;
+    if (!parseStressCount(confirmed.c_str() + 11, count)) {
+      LOGW("Usage: stress_mix <1..%ld> confirm", MAX_STRESS_COUNT);
       return;
     }
-    const int count = static_cast<int>(parsedCount);
     runStressMix(count);
     return;
   }
@@ -2726,18 +2730,11 @@ void processCommand(const String& cmdLine) {
   }
 
   if (cmd.startsWith("stress ")) {
-    const char* cursor = cmd.c_str() + 7;
-    long parsedCount = 0;
-    // Same upper bound as the native ESP-IDF CLI: the run has no abort command,
-    // so an unbounded count could only be stopped by resetting the board.
-    if (!parseLongToken(cursor, parsedCount) ||
-        hasTrailingArgs(cursor) ||
-        parsedCount <= 0 ||
-        parsedCount > MAX_STRESS_COUNT) {
-      LOGW("Usage: stress <1..%ld>", static_cast<long>(MAX_STRESS_COUNT));
+    int count = 0;
+    if (!parseStressCount(cmd.c_str() + 7, count)) {
+      LOGW("Usage: stress <1..%ld>", MAX_STRESS_COUNT);
       return;
     }
-    const int count = static_cast<int>(parsedCount);
     stressRemaining = count;
     resetStressStats(count);
     LOGI("Starting stress test: %d cycles", count);

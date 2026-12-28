@@ -27,6 +27,7 @@ PYSERIAL_HINT = "python -m pip install pyserial"
 DEFAULT_ADDRESS = "0x20"
 DEFAULT_SAFE_STRESS_CYCLES = 10
 READ_STRESS_COMMAND_RE = re.compile(r"^\s*stress(?:\s+([0-9]+))?\s*$", re.IGNORECASE)
+RECOVERY_COMMAND_RE = re.compile(r"\s*recover(?:\s+confirm)?\s*", re.IGNORECASE)
 UNSAFE_COMMAND_RE = re.compile(
     r"^\s*(?:"
     r"write\s+pin|wpin|toggle(?:\s|$)|dir(?:\s|$)|dir\s+pin|write\s+port|wport|"
@@ -91,6 +92,7 @@ class AggregateStats:
     first_anomaly_result: str | None = None
     first_anomaly_reason: str | None = None
     first_anomaly_evidence: list[str] = dataclasses.field(default_factory=list)
+    recovery_detail: str | None = None
 
 
 DEFAULT_SAFE_COMMANDS: tuple[CommandSpec, ...] = (
@@ -315,7 +317,7 @@ FAULT_GUARD_COMMANDS: tuple[CommandSpec, ...] = (
         "Reject an odd-start raw Configuration pair write at the CLI boundary.",
         r"Usage:\s+wregs <2-5> <0x00-0xFF> \[0x00-0xFF\]",
     ),
-    rejection_spec("stress 0", "Reject a zero-length stress request.", r"Usage:\s+stress <positive count>"),
+    rejection_spec("stress 0", "Reject a zero-length stress request.", r"(?m)^\[W\] Usage: stress <1\.\.10000>$"),
     rejection_spec("verbose 2", "Reject an invalid verbose-mode value.", r"Usage:\s+verbose <0\|1>"),
     rejection_spec("__hil_unknown__", "Reject an unknown CLI command.", r"Unknown command:\s+'__hil_unknown__'"),
     confirmation_rejection_spec("wpin 16 2", "Require confirmation before parsing an invalid pin write."),
@@ -647,7 +649,7 @@ def load_command_file(path: pathlib.Path, default_timeout: float) -> list[Comman
             raise ValueError("each --commands JSON item must be a string or object with command")
         command = str(entry["command"])
         unsafe = command_is_unsafe(command)
-        destructive = bool(entry.get("destructive", unsafe))
+        destructive = unsafe or bool(entry.get("destructive"))
         requires_opt_in = (
             entry.get("requires_opt_in")
             or default_required_opt_in(command, unsafe=unsafe, destructive=destructive)
@@ -662,7 +664,7 @@ def load_command_file(path: pathlib.Path, default_timeout: float) -> list[Comman
                 operator_check=bool(entry.get("operator_check", False)),
                 destructive=destructive,
                 requires_opt_in=requires_opt_in,
-                recovery_command=entry.get("recovery_command"),
+                recovery_command=None if RECOVERY_COMMAND_RE.fullmatch(command) else entry.get("recovery_command"),
                 notes=str(entry.get("notes", "")) or ("Custom command matched the unsafe CLI allowlist and requires opt-in." if unsafe else ""),
                 classifier=str(entry.get("classifier", "custom")),
             )
@@ -670,35 +672,30 @@ def load_command_file(path: pathlib.Path, default_timeout: float) -> list[Comman
     return specs
 
 
-def recovery_spec_for(spec: CommandSpec) -> CommandSpec | None:
+def recovery_spec_for(
+    spec: CommandSpec, args: argparse.Namespace | None = None,
+) -> CommandSpec | None:
     if not spec.recovery_command:
         return None
-    dynamic = dynamic_cli_command_spec(spec.recovery_command, 5.0)
-    if dynamic is not None:
-        return dataclasses.replace(
-            dynamic,
-            purpose=f"Apply the configured recovery image after `{spec.command}`.",
-            requires_opt_in=spec.requires_opt_in,
-            notes=(
-                "Automatic recovery command from HIL metadata. Applies the example "
-                "image (latches high, normal polarity, all pins input); this is a "
-                "fixture default, not a universal product-safe state."
-            ),
-        )
-    return CommandSpec(
+    recovery = dynamic_cli_command_spec(spec.recovery_command, 5.0) or CommandSpec(
         command=spec.recovery_command,
-        purpose=f"Apply the configured recovery image after `{spec.command}`.",
+        purpose="Custom recovery command.",
         expected=(r"Status:\s+OK",),
-        timeout_s=5.0,
         destructive=True,
-        requires_opt_in=spec.requires_opt_in,
         classifier="write",
+    )
+    recovery = dataclasses.replace(
+        recovery,
+        recovery_command=None,
+        purpose=f"Apply the configured recovery image after `{spec.command}`.",
+        requires_opt_in=recovery.requires_opt_in or spec.requires_opt_in,
         notes=(
             "Automatic recovery command from HIL metadata. Applies the example "
             "image (latches high, normal polarity, all pins input); this is a "
             "fixture default, not a universal product-safe state."
         ),
     )
+    return apply_timeout_override(recovery, args) if args is not None else recovery
 
 
 def command_is_unsafe(command: str) -> bool:
@@ -732,7 +729,7 @@ def custom_command_spec(command: str, default_timeout: float) -> CommandSpec:
     requires_opt_in = default_required_opt_in(command, unsafe=unsafe, destructive=unsafe)
     recovery_command = (
         "recover confirm"
-        if unsafe and not re.fullmatch(r"\s*recover(?:\s+confirm)?\s*", command, re.IGNORECASE)
+        if unsafe and not RECOVERY_COMMAND_RE.fullmatch(command)
         else None
     )
     return CommandSpec(
@@ -777,7 +774,7 @@ def dynamic_cli_command_spec(command: str, default_timeout: float) -> CommandSpe
             requires_opt_in=requires_opt_in,
             recovery_command=(
                 "recover confirm"
-                if destructive and not re.fullmatch(r"recover(?:\s+confirm)?", lowered)
+                if destructive and not RECOVERY_COMMAND_RE.fullmatch(text)
                 else None
             ),
             classifier=classifier,
@@ -942,7 +939,7 @@ def dynamic_cli_command_spec(command: str, default_timeout: float) -> CommandSpe
             expected=(r"Regs?\s+0x0?[2-5].*0x[0-9A-F]{2}",),
             classifier="register_write",
         )
-    if re.fullmatch(r"recover(?:\s+confirm)?", lowered):
+    if RECOVERY_COMMAND_RE.fullmatch(text):
         return make(
             purpose="Apply the explicit example recovery image.",
             expected=(r"Attempting recovery", r"Status:\s+OK"),
@@ -966,6 +963,8 @@ def address_table_token(address: str) -> str:
 
 
 def opt_in_enabled(spec: CommandSpec, args: argparse.Namespace) -> bool:
+    if spec.destructive and not args.include_output_tests:
+        return False
     if spec.requires_opt_in is None:
         return True
     if spec.requires_opt_in == "--include-output-tests":
@@ -984,9 +983,8 @@ def build_command_sequence(args: argparse.Namespace) -> list[CommandSpec]:
         for spec in load_command_file(pathlib.Path(args.commands), custom_timeout):
             spec = apply_timeout_override(spec, args)
             custom_specs.append(spec)
-            recovery = recovery_spec_for(spec)
+            recovery = recovery_spec_for(spec, args)
             if recovery is not None:
-                recovery = apply_timeout_override(recovery, args)
                 custom_specs.append(recovery)
         return custom_specs
     address_token = address_table_token(args.address)
@@ -1003,9 +1001,8 @@ def build_command_sequence(args: argparse.Namespace) -> list[CommandSpec]:
     for spec in OPTIONAL_COMMANDS:
         spec = apply_timeout_override(spec, args)
         all_specs.append(spec)
-        recovery = recovery_spec_for(spec)
+        recovery = recovery_spec_for(spec, args)
         if recovery is not None:
-            recovery = apply_timeout_override(recovery, args)
             all_specs.append(recovery)
     return all_specs
 
@@ -1245,10 +1242,13 @@ def read_until(
             evidence_complete = patterns_complete or tokens_complete
             failure_seen = has_failure_context(normalized)
             framing_required = bool(expected_patterns or completion_tokens)
-            if decoded_ends_with_prompt(decoded, prompt) and (
-                evidence_complete or failure_seen or not framing_required
-            ):
-                return decoded, "prompt"
+            if decoded_ends_with_prompt(decoded, prompt):
+                # Even a custom command with no classifier needs some response.
+                # Delayed prompt tails alone cannot authorize another write.
+                if evidence_complete or failure_seen or (
+                    not framing_required and normalized.replace(prompt, "").strip()
+                ):
+                    return decoded, "prompt"
         elif saw_output and (time.monotonic() - last_rx) >= idle_gap_s and (
             evidence_complete or allow_idle_completion
         ):
@@ -1269,7 +1269,10 @@ def run_serial_command(
     allow_idle_completion: bool,
 ) -> tuple[CommandResult, str]:
     start = time.monotonic()
-    ser.write((spec.command + "\n").encode("utf-8"))
+    payload = (spec.command + "\n").encode("utf-8")
+    written = ser.write(payload)
+    if written is not None and written != len(payload):
+        raise OSError("incomplete serial write")
     ser.flush()
     raw, reason = read_until(
         ser,
@@ -1314,6 +1317,65 @@ def command_result_is_serial_anomaly(result: CommandResult) -> bool:
     }
 
 
+def run_command_step(
+    ser,
+    spec: CommandSpec,
+    recovery: CommandSpec | None,
+    *,
+    prompt: str,
+    idle_gap_s: float,
+    allow_idle_completion: bool,
+) -> tuple[list[CommandResult], str | None]:
+    """Run one primary and its required recovery, returning any mandatory stop."""
+
+    def send(command: CommandSpec) -> CommandResult:
+        started = time.monotonic()
+        reason = "not_sent"
+        try:
+            if hasattr(ser, "reset_input_buffer"):
+                ser.reset_input_buffer()
+            reason = "serial_error"
+            result, _ = run_serial_command(
+                ser, command, prompt=prompt, idle_gap_s=idle_gap_s,
+                allow_idle_completion=allow_idle_completion,
+            )
+            return result
+        except OSError as exc:
+            result = skipped_result(command, "FAIL", reason)
+            result.elapsed_s = time.monotonic() - started
+            result.evidence = [str(exc)[:200]]
+            return result
+
+    primary = send(spec)
+    step = [primary]
+    stop = None
+    if primary.completion_reason not in ("prompt", "expected_evidence"):
+        stop = "completion_uncertain"
+        if recovery and primary.completion_reason != "not_sent":
+            stop = "recovery_pending"
+            primary.evidence.insert(0, f"Recovery pending (not sent): {recovery.command}")
+    elif recovery:
+        restored = send(recovery)
+        step.append(restored)
+        if restored.completion_reason == "not_sent":
+            stop = "recovery_pending"
+            restored.evidence.insert(0, f"Recovery pending (not sent): {recovery.command}")
+        elif restored.completion_reason not in ("prompt", "expected_evidence"):
+            stop = "recovery_unconfirmed"
+            restored.evidence.insert(0, "Recovery attempted but unconfirmed")
+        elif restored.serial_result != "PASS":
+            stop = "recovery_failed"
+    elif RECOVERY_COMMAND_RE.fullmatch(spec.command) and primary.serial_result != "PASS":
+        stop = "recovery_failed"
+    return step, stop
+
+
+def describe_step(step: list[CommandResult]) -> str:
+    return " / ".join(
+        f"{item.command}: {item.serial_result} ({item.completion_reason})" for item in step
+    )
+
+
 def run_aggregate_commands(
     ser,
     specs: list[CommandSpec],
@@ -1341,6 +1403,7 @@ def run_aggregate_commands(
     stop_reason = "limit_reached"
     serial_reopens = 0
     first_anomaly: CommandResult | None = None
+    recovery_detail = None
     last_reopen_mono = started_mono
     reopen_interval_s = args.serial_reopen_interval_s if args is not None else 0.0
 
@@ -1392,57 +1455,33 @@ def run_aggregate_commands(
 
         spec = specs[index % len(specs)]
         index += 1
-        if hasattr(ser, "reset_input_buffer"):
-            ser.reset_input_buffer()
-        result, _ = run_serial_command(
-            ser,
-            spec,
+        recovery = recovery_spec_for(spec, args)
+        step, stop = run_command_step(
+            ser, spec, recovery,
             prompt=prompt,
             idle_gap_s=idle_gap_s,
             allow_idle_completion=allow_idle_completion,
         )
-        results.append(result)
-        latencies.append(result.elapsed_s)
-        command_counts[result.command] = command_counts.get(result.command, 0) + 1
-        result_counts[result.serial_result] = result_counts.get(result.serial_result, 0) + 1
-        if verbose:
-            print(f"{label}: {result.command} -> {result.serial_result} ({result.elapsed_s:.3f}s)")
-
-        step_has_anomaly = command_result_is_serial_anomaly(result)
-        if step_has_anomaly and first_anomaly is None:
-            first_anomaly = result
-        recovery = recovery_spec_for(spec)
-        if recovery is not None:
-            if args is not None:
-                recovery = apply_timeout_override(recovery, args)
-            if hasattr(ser, "reset_input_buffer"):
-                ser.reset_input_buffer()
-            recovery_result, _ = run_serial_command(
-                ser,
-                recovery,
-                prompt=prompt,
-                idle_gap_s=idle_gap_s,
-                allow_idle_completion=allow_idle_completion,
-            )
-            results.append(recovery_result)
-            latencies.append(recovery_result.elapsed_s)
-            command_counts[recovery_result.command] = (
-                command_counts.get(recovery_result.command, 0) + 1
-            )
-            result_counts[recovery_result.serial_result] = (
-                result_counts.get(recovery_result.serial_result, 0) + 1
-            )
-            step_has_anomaly = step_has_anomaly or command_result_is_serial_anomaly(
-                recovery_result
-            )
-            if command_result_is_serial_anomaly(recovery_result) and first_anomaly is None:
-                first_anomaly = recovery_result
+        for result in step:
+            results.append(result)
+            if result.completion_reason != "not_sent":
+                latencies.append(result.elapsed_s)
+                command_counts[result.command] = command_counts.get(result.command, 0) + 1
+            result_counts[result.serial_result] = result_counts.get(result.serial_result, 0) + 1
             if verbose:
-                print(
-                    f"{label}: {recovery_result.command} -> "
-                    f"{recovery_result.serial_result} ({recovery_result.elapsed_s:.3f}s)"
-                )
+                print(f"{label}: {result.command} -> {result.serial_result} ({result.elapsed_s:.3f}s)")
+            if first_anomaly is None and command_result_is_serial_anomaly(result):
+                first_anomaly = result
 
+        step_has_anomaly = any(command_result_is_serial_anomaly(result) for result in step)
+        if recovery and step_has_anomaly and (stop or recovery_detail is None):
+            # Keep both outcomes even if a different step was the first anomaly.
+            recovery_detail = describe_step(step)
+            if stop in ("recovery_pending", "recovery_unconfirmed"):
+                recovery_detail += f" / {step[-1].evidence[0]}"
+        if stop:
+            stop_reason = stop
+            break
         if step_has_anomaly:
             consecutive_failures += 1
             if consecutive_failures >= failure_limit:
@@ -1467,18 +1506,19 @@ def run_aggregate_commands(
         started_at=started_wall.isoformat(timespec="seconds"),
         ended_at=ended_wall.isoformat(timespec="seconds"),
         elapsed_s=elapsed,
-        completed=len(results),
+        completed=len(latencies),
         failures=failures,
         min_latency_s=min(latencies) if latencies else None,
         mean_latency_s=(sum(latencies) / len(latencies)) if latencies else None,
         max_latency_s=max(latencies) if latencies else None,
-        effective_hz=(len(results) / elapsed) if elapsed > 0 else 0.0,
+        effective_hz=(len(latencies) / elapsed) if elapsed > 0 else 0.0,
         stop_reason=stop_reason,
         serial_reopens=serial_reopens,
         first_anomaly_command=(first_anomaly.command if first_anomaly else None),
         first_anomaly_result=(first_anomaly.serial_result if first_anomaly else None),
         first_anomaly_reason=(first_anomaly.completion_reason if first_anomaly else None),
         first_anomaly_evidence=(first_anomaly.evidence[:4] if first_anomaly else []),
+        recovery_detail=recovery_detail,
     )
     return stats, results, ser
 
@@ -1497,12 +1537,14 @@ def aggregate_result(stats: AggregateStats) -> CommandResult:
             status = "SERIAL_OK_OR_REVIEW"
         else:
             status = "REVIEW_REQUIRED"
-    if stats.completed == 0:
+    if stats.completed == 0 and not stats.failures:
         status = "REVIEW_REQUIRED"
     evidence = [
         f"completed={stats.completed}",
         f"failures={stats.failures}",
     ]
+    if stats.recovery_detail:
+        evidence.insert(0, stats.recovery_detail)
     if stats.first_anomaly_command is not None:
         evidence.append(
             "first_anomaly="
@@ -1847,25 +1889,30 @@ def run(argv: list[str]) -> int:
             if args.boot_settle_s > 0:
                 time.sleep(args.boot_settle_s)
             startup_start = time.monotonic()
-            _, startup_reason = synchronize_cli(
-                ser,
-                prompt=args.prompt,
-                timeout_s=args.startup_timeout,
-                idle_gap_s=args.idle_gap,
-            )
+            startup_evidence = []
+            try:
+                _, startup_reason = synchronize_cli(
+                    ser,
+                    prompt=args.prompt,
+                    timeout_s=args.startup_timeout,
+                    idle_gap_s=args.idle_gap,
+                )
+            except OSError as exc:
+                startup_reason = "serial_error"
+                startup_evidence = [str(exc)[:200]]
             startup_elapsed = time.monotonic() - startup_start
-            if startup_reason == "timeout":
+            if startup_reason in ("timeout", "serial_error"):
                 results.append(
                     CommandResult(
                         command="startup",
                         purpose="Synchronize with the CLI using read-only driver health.",
                         classifier="startup",
-                        serial_result="TIMEOUT",
+                        serial_result="TIMEOUT" if startup_reason == "timeout" else "FAIL",
                         operator_result="N/A",
-                        completion_reason="timeout",
+                        completion_reason=startup_reason,
                         elapsed_s=startup_elapsed,
                         notes="No framed driver-health response and CLI prompt observed before startup timeout.",
-                        evidence=[],
+                        evidence=startup_evidence,
                     )
                 )
                 for spec in specs:
@@ -1877,24 +1924,28 @@ def run(argv: list[str]) -> int:
                     else:
                         results.append(skipped_result(spec, "SKIPPED_STARTUP_TIMEOUT", "startup_timeout"))
             else:
-                for spec in specs:
+                plan = iter(specs)
+                for spec in plan:
+                    # The setup plan already includes the recovery after its primary.
+                    recovery = next(plan) if spec.recovery_command else None
                     if spec.operator_check:
                         results.append(skipped_result(spec, "OPERATOR_CHECK_REQUIRED", "manual"))
                         continue
-                    if (spec.destructive or spec.requires_opt_in) and not opt_in_enabled(spec, args):
-                        skipped.append(spec)
-                        results.append(skipped_result(spec, "SKIPPED_UNSAFE", spec.requires_opt_in or "manual"))
+                    planned_step = (spec, recovery) if recovery else (spec,)
+                    if not all(opt_in_enabled(item, args) for item in planned_step):
+                        for item in planned_step:
+                            skipped.append(item)
+                            results.append(skipped_result(item, "SKIPPED_UNSAFE", item.requires_opt_in or "manual"))
                         continue
-                    if hasattr(ser, "reset_input_buffer"):
-                        ser.reset_input_buffer()
-                    result, _ = run_serial_command(
-                        ser,
-                        spec,
+                    step, stop = run_command_step(
+                        ser, spec, recovery,
                         prompt=args.prompt,
                         idle_gap_s=args.idle_gap,
                         allow_idle_completion=args.allow_idle_completion,
                     )
-                    results.append(result)
+                    results.extend(step)
+                    if stop:
+                        break
 
                 serial_setup_clean = not any(command_result_is_serial_anomaly(result) for result in results)
 
@@ -1907,23 +1958,24 @@ def run(argv: list[str]) -> int:
                         skipped.append(bench_spec)
                         results.append(skipped_result(bench_spec, "SKIPPED_UNSAFE", bench_spec.requires_opt_in or "manual"))
                     else:
+                        recovery = recovery_spec_for(bench_spec, args)
                         for warmup_index in range(args.benchmark_warmup):
-                            if hasattr(ser, "reset_input_buffer"):
-                                ser.reset_input_buffer()
-                            warmup_result, _ = run_serial_command(
-                                ser,
-                                bench_spec,
+                            step, stop = run_command_step(
+                                ser, bench_spec, recovery,
                                 prompt=args.prompt,
                                 idle_gap_s=args.idle_gap,
                                 allow_idle_completion=args.allow_idle_completion,
                             )
-                            if args.verbose:
-                                print(
-                                    f"benchmark warmup {warmup_index + 1}: "
-                                    f"{warmup_result.serial_result} ({warmup_result.elapsed_s:.3f}s)"
-                                )
-                            if command_result_is_failure(warmup_result):
-                                results.append(warmup_result)
+                            for item in step:
+                                item.classifier = f"warmup:{item.classifier}"
+                                if args.verbose:
+                                    print(f"benchmark warmup {warmup_index + 1}: {item.command} -> {item.serial_result}")
+                            results.extend(step)
+                            anomaly = next((item for item in step if command_result_is_serial_anomaly(item)), None)
+                            if anomaly:
+                                # Markdown shows findings only. Include a passing counterpart too.
+                                anomaly.evidence.insert(0, f"Warmup {warmup_index + 1}: {describe_step(step)}")
+                            if stop or anomaly:
                                 break
                         else:
                             stats, _, ser = run_aggregate_commands(
@@ -1944,7 +1996,7 @@ def run(argv: list[str]) -> int:
                             aggregate_stats.append(stats)
                             results.append(aggregate_result(stats))
 
-                if serial_setup_clean and args.soak_duration_s > 0:
+                if args.soak_duration_s > 0 and not any(command_result_is_serial_anomaly(item) for item in results):
                     soak_specs = [
                         apply_timeout_override(spec, args)
                         for spec in parse_command_mix(args.soak_command_mix, default_command_timeout(args))

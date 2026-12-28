@@ -67,14 +67,34 @@ or `--include-fault-tests`; mutating CLI commands still require `confirm`.
 unknown commands, and missing confirmations, then proves the bracketing health
 and all reported settings fields are unchanged. It does not inject I2C, wiring,
 power, timeout, or brownout faults; those remain physical operator tests.
-`--timeout-s` sets a minimum only and never shortens a command's reviewed
-bound. During aggregate runs, every destructive command with recovery metadata
-is followed immediately by `recover confirm`, even when the primary command
-failed or reached the failure limit. That command applies the example fixture
-image (latches high, normal polarity, all inputs), not a universal product-safe
-image.
+`--timeout-s` sets a minimum for both the command and its recovery. The
+runner never shortens a command's reviewed bound.
 
-The default command contract is:
+### Completion and fixture recovery
+
+For a command with recovery metadata, the runner requests the configured
+recovery once, immediately after the command completes. This includes benchmark
+warmups, measured samples and soak steps, even when the primary command
+reports an error or reaches the failure limit. The built-in `recover confirm`
+applies the example fixture image (latches high, normal polarity, all inputs).
+It does not restore arbitrary prior settings. Check the image against your
+fixture before opting in.
+
+- A prompt correlated with the command's response can establish completion.
+  Complete expected evidence followed by the idle gap also counts when the
+  prompt is delayed. Silence alone cannot establish completion.
+- On timeout, lost serial connection or inconclusive idle, dispatch stops.
+  If recovery was owed but could not be sent, the summary flags it as pending.
+  If recovery was attempted and failed or remains unconfirmed, dispatch also
+  stops regardless of the soak failure limit. In either case check the fixture
+  and restore a known state before resuming.
+- Check the primary and recovery results separately. A successful recovery
+  cannot erase a primary error. A warmup anomaly prevents measurement and
+  a benchmark anomaly prevents a subsequent soak. `--benchmark-warmup` counts
+  primary attempts. Warmups and their recoveries are excluded from measured
+  timing and counts. Measured recovery attempts count toward aggregate totals.
+
+### Default command sequence
 
 <!-- HIL_COMMAND_SEQUENCE_START -->
 - `version`

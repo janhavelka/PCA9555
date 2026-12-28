@@ -7,28 +7,22 @@ and API contracts live in Doxygen comments under `include/PCA9555/`.
 
 ## Documents
 
-- [Audit review](https://github.com/janhavelka/PCA9555/blob/main/docs/audit-review.md)
-  lists the remaining issues and checks each item in the
-  [code audit](https://github.com/janhavelka/PCA9555/blob/main/docs/CODE_AUDIT.md)
-  and [functional audit](https://github.com/janhavelka/PCA9555/blob/main/docs/functional-audit-2026-12-25.md).
-  These engineering records are excluded from the shipped package and Doxygen.
-- [Register reference](register_reference.md): PCA9555 register map, pair
-  auto-increment behavior, direct access rules, interrupt notes, and errata
-  summary.
-- [Chip notes](chip_notes.md): durable electrical, reset, current, interrupt,
-  and layout facts extracted from the source chip documentation.
-- [Hardware validation](hardware_validation.md): evidence on record, HIL runner
-  usage, target run command contract, known serial-channel constraint, and open
-  hardware gates.
-- [ESP-IDF notes](espidf.md): native ESP-IDF component/example boundary,
-  transport ownership, and static contract checks.
-- [Datasheet extraction](datasheet_extraction.md): page-cited extraction of the
-  TI datasheet, kept as the implementation reference for register, timing, and
-  errata questions. The TI datasheet remains authoritative.
-- [Changelog](../CHANGELOG.md): versioned API and behavior history.
-- [Security policy](../SECURITY.md): supported-version and vulnerability
-  reporting policy.
-- [Contributing guide](../CONTRIBUTING.md): engineering and validation gates.
+- [Register reference](register_reference.md) explains the register map,
+  pair wrapping, raw access, interrupt handling and errata.
+- [Chip notes](chip_notes.md) cover wiring, electrical limits, reset and layout.
+- [Hardware validation](hardware_validation.md) records target evidence,
+  HIL runner usage, serial constraints and [open gates](hardware_validation.md#open-gates).
+- [ESP-IDF notes](espidf.md) cover component setup, transport ownership
+  and static contract checks.
+- [Datasheet reference](datasheet_extraction.md) collects page-cited electrical
+  and timing tables with their test conditions. The TI datasheet remains
+  authoritative.
+- The [changelog](../CHANGELOG.md), [security policy](../SECURITY.md) and
+  [contributing guide](../CONTRIBUTING.md) cover version history, reporting
+  issues and validating changes.
+
+The [2026 audit records](https://github.com/janhavelka/PCA9555/tree/2b065fa5a9330b29e3bff343cf4b8913716f74a4/docs)
+are preserved in Git history.
 
 ## Generated API Reference
 

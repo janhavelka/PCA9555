@@ -1,4 +1,4 @@
-/// @file test_cli_stress.cpp
+/// @file test_cli.cpp
 /// @brief Exercise actual command dispatch with the native Arduino stubs.
 
 #include <unity.h>
@@ -6,6 +6,30 @@
 #include "01_basic_bringup_cli/main.cpp"
 
 SerialClass Serial;
+
+void test_cli_port_direction_aliases_require_confirmation() {
+  TwoWire wire;
+  PCA9555::Config config;
+  config.i2cWrite = transport::wireWrite;
+  config.i2cWriteRead = transport::wireWriteRead;
+  config.i2cUser = &wire;
+  TEST_ASSERT_TRUE(device.bind(config).ok());
+
+  for (const char* command : {"dir port 1 0xFF", "dport 1 0xFF"}) {
+    Serial.output[0] = '\0';
+    processCommand(command);
+    TEST_ASSERT_NOT_NULL_MESSAGE(std::strstr(Serial.output, "change an 8-bit direction port"), command);
+  }
+  TEST_ASSERT_EQUAL_UINT32(0U, device.totalSuccess());
+  for (const char* command : {"dir port 1 0xFF confirm", "dport 1 0xFF confirm"}) {
+    Serial.output[0] = '\0';
+    processCommand(command);
+    TEST_ASSERT_EQUAL_HEX8(PCA9555::cmd::REG_CONFIG_PORT_1, wire.lastCommand());
+    TEST_ASSERT_NOT_NULL_MESSAGE(std::strstr(Serial.output, "Port 1 config set to 0xFF"), command);
+  }
+  TEST_ASSERT_EQUAL_UINT32(2U, device.totalSuccess());
+  TEST_ASSERT_TRUE(device.end().ok());
+}
 
 void test_cli_stress_admission() {
   // Fail the first setup read so even an accidentally admitted INT_MAX

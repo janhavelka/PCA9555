@@ -41,7 +41,7 @@ struct TransportResult {
   /// RX bytes known returned by the device.
   size_t completedRxBytes = 0;
 
-  /// Return true only for a complete successful transport attempt.
+  /// Check the adapter's status code. The driver also validates byte counts.
   constexpr bool ok() const { return code == TransportCode::OK; }
 
   /// Construct a successful result with exact completed byte counts.
@@ -73,7 +73,7 @@ using I2cWriteReadFn = TransportResult (*)(
     uint8_t addr, const uint8_t* txData, size_t txLen, uint8_t* rxData,
     size_t rxLen, uint32_t timeoutMs, void* user);
 
-/// Optional monotonic uint32_t millisecond source for synchronous health stamps.
+/// Optional monotonic millisecond source for health and synchronous observations.
 using NowMsFn = uint32_t (*)(void* user);
 
 /// Minimum accepted per-callback timeout.
@@ -93,7 +93,7 @@ struct Config {
   /// Opaque context forwarded to both I2C callbacks.
   void* i2cUser = nullptr;
 
-  /// Optional monotonic time callback used only for health timestamps.
+  /// Health and synchronous observation timestamps default to zero without this hook.
   NowMsFn nowMs = nullptr;
   /// Opaque context forwarded to nowMs.
   void* timeUser = nullptr;

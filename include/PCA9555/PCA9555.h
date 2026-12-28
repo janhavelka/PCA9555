@@ -79,12 +79,12 @@ struct RegisterImage {
 
 /// Hardware observations. Validity is explicit and reads never change intent.
 struct ObservedState {
-  RegisterImage registers{};  ///< Latest observed complete writable pairs.
-  uint16_t inputs = 0;        ///< Latest observed complete input pair.
+  RegisterImage registers{};  ///< Writable register samples. Check validPairs before using a pair.
+  uint16_t inputs = 0;        ///< Input samples. Check validPairs before using both ports.
   uint8_t validPairs = PAIR_NONE;  ///< Complete pairs observed in one transfer.
   uint8_t mismatchPairs = PAIR_NONE;  ///< Pairs differing from the comparison basis.
   uint8_t uncertainPairs = PAIR_NONE;  ///< Driver-wide ambiguous-write evidence.
-  uint32_t observedAtMs = 0;  ///< Timestamp supplied by Config::nowMs.
+  uint32_t observedAtMs = 0;  ///< Latest observation time from pollOperation() or synchronous Config::nowMs.
 
   /// Return true when every bit in one requested pair mask is valid.
   constexpr bool valid(StatePair pair) const {
@@ -206,8 +206,8 @@ struct SettingsSnapshot {
   uint32_t lastErrorMs = 0;  ///< Timestamp of latest tracked failure.
   Status lastError = Status::Ok();  ///< Latest tracked failure status.
   uint8_t consecutiveFailures = 0;  ///< Failures since latest tracked success.
-  uint32_t totalFailures = 0;  ///< Saturating lifetime tracked failure count.
-  uint32_t totalSuccess = 0;  ///< Saturating lifetime tracked success count.
+  uint32_t totalFailures = 0;  ///< Saturating tracked failure count since the last successful bind.
+  uint32_t totalSuccess = 0;  ///< Saturating tracked success count since the last successful bind.
   uint8_t shadowValidPairs = PAIR_NONE;  ///< Cached-RMW-safe writable pairs.
   uint8_t uncertainPairs = PAIR_NONE;  ///< Pairs with ambiguous write effects.
   ObservedState observed{};  ///< Latest hardware observations.
@@ -274,7 +274,8 @@ class PCA9555 {
   /// Admission performs zero I2C and returns Err::IN_PROGRESS on success;
   /// timeoutMs must be 1 through INT32_MAX. The operation writes and reads back
   /// all three writable pairs, then reads both input ports and parks the command
-  /// pointer, so it also clears both pending interrupt sources.
+  /// pointer. Reading both ports services pending interrupts. New edges can
+  /// assert INT again.
   Status startApplyImage(uint32_t requestId, const RegisterImage& image,
                          uint32_t nowMs, uint32_t timeoutMs);
   /// Admit a bounded readback comparison against a complete caller image.
@@ -435,9 +436,9 @@ class PCA9555 {
   Status lastError() const { return _lastError; }
   /// Return the saturating failures-since-success count.
   uint8_t consecutiveFailures() const { return _consecutiveFailures; }
-  /// Return the saturating lifetime tracked-failure count.
+  /// Return the saturating tracked-failure count since the last successful bind.
   uint32_t totalFailures() const { return _totalFailures; }
-  /// Return the saturating lifetime tracked-success count.
+  /// Return the saturating tracked-success count since the last successful bind.
   uint32_t totalSuccess() const { return _totalSuccess; }
   /// Return writable-pair bits safe for cached read-modify-write helpers.
   uint8_t shadowValidPairs() const { return _shadowValidPairs; }
@@ -477,18 +478,17 @@ class PCA9555 {
                           const Status& status);
   void _recordPairObservation(uint8_t pair, uint16_t value, uint32_t nowMs);
   void _compareObserved(uint8_t pair, uint16_t expected);
-  Status _readRegs(uint8_t startReg, uint8_t* buf, size_t len, bool tracked,
+  Status _readRegs(uint8_t startReg, uint8_t* buf, size_t len,
                    WriteEffect* commandEffect = nullptr);
   Status _writeRegs(uint8_t startReg, const uint8_t* buf, size_t len,
-                    uint8_t affectedPair, uint16_t intended,
-                    bool establishWholePair, bool tracked);
+                    uint8_t affectedPair, uint16_t intended);
   Status _readInputPair(PortData& data, bool& readCompleted);
   Status _readInputRegisters(uint8_t startReg, uint8_t* buf, size_t len,
                              bool& readCompleted);
   Status _readPin(Pin pin, Level& level, bool& readCompleted);
   Status _parkPointer();
   Status _readPair(uint8_t startReg, uint16_t& value, uint32_t nowMs);
-  Status _writePair(uint8_t startReg, uint16_t value, bool tracked = true);
+  Status _writePair(uint8_t startReg, uint16_t value);
   Status _writePort(uint8_t reg, uint8_t value, uint8_t pair,
                     uint16_t intendedCombined);
   Status _readWritablePortRegister(uint8_t baseReg, Port port, uint8_t& value);
@@ -534,7 +534,6 @@ class PCA9555 {
 
   OperationSlot _operation{};
   uint32_t _callbackTimeoutMs = 0;
-  bool _operationTimeoutActive = false;
   bool _insideOperationTransfer = false;
 };
 

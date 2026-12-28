@@ -1708,7 +1708,6 @@ def final_verdict(results: list[CommandResult], dry_run: bool) -> str:
             "REVIEW_REQUIRED",
             "OPERATOR_CHECK_REQUIRED",
             "SKIPPED_UNSAFE",
-            "NOT_IMPLEMENTED",
         }
         for value in serial_results
     ):
@@ -1716,10 +1715,6 @@ def final_verdict(results: list[CommandResult], dry_run: bool) -> str:
     if MANUAL_CHECKS:
         return "OPERATOR_REVIEW_REQUIRED"
     return "PASS"
-
-
-def exit_code_for_verdict(verdict: str) -> int:
-    return 1 if verdict == "FAIL" else 0
 
 
 def exit_code_for_results(results: list[CommandResult], dry_run: bool) -> int:

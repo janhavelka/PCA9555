@@ -59,11 +59,10 @@ uint32_t exampleNowMs(void*) {
   return millis();
 }
 
-const char* stateColor(PCA9555::DriverState st, bool online, uint8_t consecutiveFailures) {
-  if (st == PCA9555::DriverState::UNINIT) {
-    return LOG_COLOR_RESET;
-  }
-  return LOG_COLOR_STATE(online, consecutiveFailures);
+const char* stateColor(PCA9555::DriverState state) {
+  if (state == PCA9555::DriverState::READY) return LOG_COLOR_GREEN;
+  if (state == PCA9555::DriverState::DEGRADED) return LOG_COLOR_YELLOW;
+  return LOG_COLOR_RESET;
 }
 
 uint8_t autoIncrementPairRegister(uint8_t startReg, size_t offset) {
@@ -85,20 +84,12 @@ const char* successRateColor(float pct) {
   return LOG_COLOR_RED;
 }
 
-uint32_t stressProgressStep(uint32_t total) {
-  if (total == 0U) {
-    return 0U;
-  }
-  const uint32_t step = total / STRESS_PROGRESS_UPDATES;
-  return (step == 0U) ? 1U : step;
-}
-
 void printStressProgress(uint32_t completed, uint32_t total, uint32_t okCount, uint32_t failCount) {
   if (completed == 0U || total == 0U) {
     return;
   }
-  const uint32_t step = stressProgressStep(total);
-  if (step == 0U || (completed != total && (completed % step) != 0U)) {
+  const uint32_t step = total < STRESS_PROGRESS_UPDATES ? 1U : total / STRESS_PROGRESS_UPDATES;
+  if (completed != total && (completed % step) != 0U) {
     return;
   }
   const float pct = (100.0f * static_cast<float>(completed)) / static_cast<float>(total);
@@ -185,7 +176,7 @@ static constexpr const char* CONFIRM_REASON_OUTPUT =
 static constexpr const char* CONFIRM_REASON_DIRECTION =
     "changing direction can drive pins or release them to external circuitry";
 static constexpr const char* CONFIRM_REASON_POLARITY =
-    "polarity changes alter input interpretation and interrupt behavior";
+    "polarity changes alter reported input sense and can hide wiring faults during validation";
 static constexpr const char* CONFIRM_REASON_RAW =
     "raw register writes bypass the safer named command intent";
 static constexpr const char* CONFIRM_REASON_PATTERN =
@@ -501,10 +492,7 @@ void printSettings() {
                 snapshot.initialized ? "YES" : "NO",
                 LOG_COLOR_RESET);
   Serial.printf("  State: %s%s%s\n",
-                stateColor(snapshot.state,
-                           snapshot.state == PCA9555::DriverState::READY ||
-                               snapshot.state == PCA9555::DriverState::DEGRADED,
-                           snapshot.consecutiveFailures),
+                stateColor(snapshot.state),
                 stateToStr(snapshot.state),
                 LOG_COLOR_RESET);
   Serial.printf("  I2C address: 0x%02X\n", cfg.i2cAddress);
@@ -2207,12 +2195,12 @@ void printHelp() {
   cli::printHelpItem("polarity pin <N> <0|1> / pol <N> <0|1> [confirm]", "Set input polarity for one pin (1=inverted)");
   cli::printHelpItem("polarity port <P> <V> / wpol <P> <V> [confirm]", "Set input polarity bits for one port");
 
-  cli::printHelpSection("Bit Manipulation (M=16-bit mask, one 2-byte I2C burst)");
+  cli::printHelpSection("Bit Manipulation (M=16-bit mask)");
   cli::printHelpItem("setbits <M> / sb <M> [confirm]", "Set masked output bits HIGH, leave all other bits unchanged");
   cli::printHelpItem("clearbits <M> / cb <M> [confirm]", "Clear masked output bits LOW, leave all other bits unchanged");
   cli::printHelpItem("togglebits <M> / tb <M> [confirm]", "Toggle only the masked output bits");
   cli::printHelpItem("dirin <M> [confirm]", "Set masked pins to INPUT, leave other direction bits unchanged");
-  cli::printHelpItem("dirout <M> [confirm]", "Set masked pins to OUTPUT, leave other direction bits unchanged");
+  cli::printHelpItem("dirout <M> [confirm]", "Preload latches before setting masked pins to OUTPUT");
   cli::printHelpItem("invertset <M> [confirm]", "Enable input polarity inversion for masked pins");
   cli::printHelpItem("invertclr <M> [confirm]", "Disable input polarity inversion for masked pins");
 
@@ -2415,6 +2403,13 @@ void processCommand(const String& cmdLine) {
     return;
   }
 
+  if (cmd.startsWith("dir port ")) {
+    String confirmed = cmd;
+    if (!requireConfirmation(confirmed, "change an 8-bit direction port", CONFIRM_REASON_DIRECTION)) return;
+    cmdSetPortDirection(confirmed.substring(9));
+    return;
+  }
+
   if (cmd.startsWith("dir ")) {
     String confirmed = cmd;
     if (!requireConfirmation(confirmed, "change one pin direction", CONFIRM_REASON_DIRECTION)) return;
@@ -2433,13 +2428,6 @@ void processCommand(const String& cmdLine) {
     String confirmed = cmd;
     if (!requireConfirmation(confirmed, "write an 8-bit output latch port", CONFIRM_REASON_OUTPUT)) return;
     cmdWritePort(confirmed.substring(6));
-    return;
-  }
-
-  if (cmd.startsWith("dir port ")) {
-    String confirmed = cmd;
-    if (!requireConfirmation(confirmed, "change an 8-bit direction port", CONFIRM_REASON_DIRECTION)) return;
-    cmdSetPortDirection(confirmed.substring(9));
     return;
   }
 

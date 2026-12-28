@@ -12,7 +12,7 @@ enum class Err : uint8_t {
   NOT_INITIALIZED = 1,
   INVALID_CONFIG = 2,
   I2C_ERROR = 3,
-  TIMEOUT = 4,       ///< Whole-operation deadline expired.
+  TIMEOUT = 4,       ///< Operation deadline expired or caller requested timeout.
   INVALID_PARAM = 5,
   DEVICE_NOT_FOUND = 6,
   CONFIG_REG_MISMATCH = 7,

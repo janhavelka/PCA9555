@@ -144,17 +144,13 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="pca9555-package-") as temp_name:
         temp = Path(temp_name)
+        pio = (
+            [str(ROOT / "scripts" / "pio.cmd")]
+            if os.name == "nt"
+            else [sys.executable, "-m", "platformio"]
+        )
         subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "platformio",
-                "pkg",
-                "pack",
-                str(ROOT),
-                "--output",
-                str(temp),
-            ],
+            [*pio, "pkg", "pack", str(ROOT), "--output", str(temp)],
             cwd=ROOT,
             check=True,
         )

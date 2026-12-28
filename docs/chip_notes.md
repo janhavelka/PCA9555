@@ -1,19 +1,9 @@
 # PCA9555 Chip Notes
 
-This page owns the **board and electrical** facts you need when wiring, powering
-and bringing up a PCA9555. It is not a replacement for the TI datasheet; use it
-as a checklist during board review and bring-up.
-
-Register map, pair auto-increment, interrupt behavior and the interrupt errata
-are **not** repeated here. Those live in
-[register_reference.md](register_reference.md), which is their single owner.
-Full page-cited datasheet detail is in
-[datasheet_extraction.md](datasheet_extraction.md).
-
-Primary sources:
-
-- TI PCA9555 datasheet, SCPS131J, revised March 2021
-- TI application note SLVAFL0, I2C auto-increment feature
+Use this bring-up checklist alongside the
+[TI PCA9555 datasheet](https://www.ti.com/lit/ds/symlink/pca9555.pdf)
+(SCPS131J, March 2021). The [datasheet extraction](datasheet_extraction.md)
+collects the electrical limits, test conditions and timing tables.
 
 ## Identity And Limits
 
@@ -24,8 +14,8 @@ Primary sources:
 - The 7-bit address range is `0x20` through `0x27`, selected by A0, A1, and A2.
 - A0/A1/A2 must be tied high or low and must not float. Do not change address
   pins between an I2C START and STOP.
-- PCA9555 has no chip-ID register. An ACK or configuration-register read proves
-  address response only, not device identity.
+- The PCA9555 has no chip-ID register. An ACK or plausible register value
+  cannot establish device identity.
 - PCA9555 shares address space with other I2C I/O expanders. PCA9535-style
   substitutions must account for the PCA9555 internal pull-ups.
 - The device does not respond to the I2C general-call address.
@@ -44,35 +34,34 @@ Primary sources:
 - Active-low LED loads from VCC can bias an off input pin near `VCC - Vf` and
   increase standby current. Use a documented mitigation such as a parallel
   resistor or separate LED supply rail when that circuit style is required.
-- Output pins are push-pull. Per-pin operating limits are 25 mA sink and
-  10 mA source.
-- Current must also be limited at port and device level: 100 mA sink per 8-bit
-  port, 80 mA source per 8-bit port, 200 mA total sink, and 160 mA total source.
-- Reading an Output Port register returns the output latch flip-flop, not the
-  physical pin voltage. Read the Input Port registers for sampled pin level.
-- Input Port registers reflect pin level even when the pin is configured as an
-  output.
+- Output pins are push-pull. Limit each pin to 25 mA sink and 10 mA source
+  (§6.3). Check the required logic levels separately. At 0.5 V low, for
+  example, the guaranteed P-port sink current is 8 mA (§6.5).
+- Limit each 8-bit port to 100 mA sink and 80 mA source, and the device to
+  200 mA sink and 160 mA source (§6.5, notes 2 and 3).
+- Output registers report latch values. To check a pin, sample the Input
+  Port register and account for polarity inversion. Use an instrument to
+  verify the actual voltage under load.
 - Do not externally drive a pin that is configured as an output.
 
 ## Interrupt Wiring Notes
 
-- INT is open-drain, active low, and requires an external pull-up.
+- INT is open-drain and active low. Pull it up to VCC when used (Table 5-1).
 - Interrupt output timing is microsecond-scale; debounce and event policy belong
   in the application.
 
-When INT is asserted or cleared, and how the errata pointer park works, are
-register-protocol facts:
-see the interrupt and errata notes in
-[register_reference.md](register_reference.md).
+See the [register reference](register_reference.md) for INT servicing and
+the shared-bus pointer-park workaround.
 
 ## Power And Layout Notes
 
-- Ensure VCC is stable above the POR rising threshold before first I2C access.
-  No exact post-threshold startup delay is specified in the datasheet.
-- For a full reset, VCC must fall below the POR falling threshold before rising
-  again.
-- Add external pull-ups for SDA, SCL, and INT. Size SDA/SCL pull-ups for bus
-  capacitance and selected speed.
+- Wait for VCC to stabilize within the 2.3–5.5 V operating range before
+  I2C access. The POR rising threshold is below this range. TI specifies
+  no fixed post-threshold delay.
+- For a full reset, follow the fall, re-ramp and rise timing in Table 10-1
+  and take VCC below the falling POR threshold (§8.3.1).
+- Size external SDA/SCL pull-ups for the actual bus capacitance, speed and
+  sink-current limits of all devices (Figures 9-4 and 9-5).
 - Place a 0.1 uF bypass capacitor close to VCC/GND. A larger bulk capacitor can
   help with short supply disturbances.
 - Keep power and ground routing low impedance. The datasheet layout guidance

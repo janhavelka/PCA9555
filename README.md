@@ -5,10 +5,14 @@ library owns the chip register protocol. The application owns the I2C bus,
 serialization, scheduling, retry policy, bus recovery, and device health
 policy.
 
-The latest published release is **v3.0.3**. Subsequent changes belong to
-[Unreleased](CHANGELOG.md#unreleased). Native tests and compile checks are
-necessary, but real-board electrical, interrupt, brownout, and shared-bus
-validation are still required before a field-readiness claim.
+**v3.0.3** is the latest published release. This README describes the current
+tree. See the Unreleased section of the [changelog](CHANGELOG.md)
+for changes since that tag.
+
+Start by binding the transport and initializing the register shadows.
+Use cooperative operations to limit the number of transfers per owner cycle.
+The [hardware runbook](docs/hardware_validation.md) lists the available
+ESP32-S3 evidence and remaining electrical and shared-bus checks.
 
 ## Design summary
 
@@ -19,11 +23,10 @@ validation are still required before a field-readiness claim.
   register, so an ACK is not chip identity proof.
 - Transport callbacks return one terminal `TransportResult` for exactly one
   physical attempt. The driver does not retry or recover the bus.
-- Plain register APIs are synchronous and use one callback. Input APIs use at
-  most two callbacks for read plus pointer park. Safe direction APIs use at
-  most two callbacks for latch preload plus direction write.
-  `readObservedState()` uses up to three callbacks and can block for up to
-  three callback timeouts.
+- A synchronous register transfer uses one callback. Input reads can also
+  require a pointer park, and direction changes can require a latch preload.
+  Each costs at most two callbacks. A full `readObservedState()` snapshot
+  takes up to three callbacks. Local validation failures and empty masks use none.
 - Compound apply, verify, and input-read work has one fixed cooperative
   operation slot with a caller-supplied request ID, admission time,
   whole-operation timeout, and transfer budget.
@@ -57,17 +60,17 @@ See [chip notes](docs/chip_notes.md), the
 
 ## Installation
 
-Production users should pin an audited release tag or immutable commit. Do not
-track a moving branch. Version 3.0.3 can be pinned as:
+Pin a reviewed tag or immutable commit. To install the published release
+with PlatformIO, add this entry to your environment.
 
 ```ini
 lib_deps =
   https://github.com/janhavelka/PCA9555.git#v3.0.3
 ```
 
-For a manual install, copy `include/PCA9555/` and `src/`. The repository is also
-an ESP-IDF component through its root `CMakeLists.txt` and
-`idf_component.yml`.
+For a manual install, add `include/` to the compiler's include path and
+compile `src/PCA9555.cpp` as C++17. For ESP-IDF, use the repository root as
+a [component](docs/espidf.md).
 
 ## Bind and probe
 
@@ -87,23 +90,23 @@ PCA9555::TransportResult writeReadOnce(
     uint8_t* rx, size_t rxSize, uint32_t timeoutMs, void* user);
 
 PCA9555::PCA9555 device;
-PCA9555::Config config;
-config.i2cWrite = writeOnce;
-config.i2cWriteRead = writeReadOnce;
-config.i2cUser = &myBusAdapter;
-config.i2cAddress = 0x20;
-config.i2cTimeoutMs = 20;
+PCA9555::Status bindAndProbe(void* bus) {
+  PCA9555::Config config;
+  config.i2cWrite = writeOnce;
+  config.i2cWriteRead = writeReadOnce;
+  config.i2cUser = bus;
+  config.i2cAddress = 0x20;
+  config.i2cTimeoutMs = 20;
 
-PCA9555::Status status = device.bind(config);  // zero I2C
-if (!status.ok()) {
-  // Configuration is invalid. The previous valid binding, if any, is kept.
-}
-
-status = device.probe();  // one explicit, untracked address-response check
-if (!status.ok()) {
-  // Caller decides whether and when to retry or recover the bus.
+  const auto status = device.bind(config);
+  if (!status.ok()) return status;
+  return device.probe();
 }
 ```
+
+Supply the two callbacks and keep their context valid throughout the binding.
+A rejected `bind()` preserves the old binding. A failed `probe()` leaves the
+new binding in place for diagnostics.
 
 `probe()` sends one command byte (`0x06`) without updating health. It returns
 `DEVICE_NOT_FOUND` only when the adapter reports a proven address NACK. On the
@@ -113,17 +116,18 @@ establish absence. The Arduino scanner uses an empty Wire write for an
 address-only check. The native ESP-IDF example calls `i2c_master_probe()`
 directly for its address checks.
 
-For a successful write, report the complete transmitted byte count; the driver
-then classifies the write as committed. On a register-write failure, report
-`WriteEffect::NOT_ATTEMPTED` only when the adapter proves that no register data
-was accepted. For write-then-read, the same field describes the command write
-phase: `NOT_ATTEMPTED` proves the command byte was not accepted, `COMMITTED`
-proves it was accepted, and `MAY_HAVE_COMMITTED` is the conservative fallback.
-Always report completed byte counts that are known at the device boundary.
-Short successful transfers are rejected by the driver.
+Return `TransportResult::Ok(txBytes, rxBytes)` with exact byte counts.
+The driver rejects a short success. On failure, include the counts known
+at the device boundary and report `WriteEffect` conservatively.
 
-`Config::i2cTimeoutMs` bounds each callback. It does not configure the bus or
-replace the whole-operation deadline.
+- On a register write, use `NOT_ATTEMPTED` only if no register data was accepted.
+- On a write-read, the relevant phase is the command byte. Report
+  `NOT_ATTEMPTED` for proven rejection, `COMMITTED` for proven acceptance,
+  or `MAY_HAVE_COMMITTED` if acceptance is unknown.
+
+The adapter must enforce the timeout supplied to each callback. Configure
+`Config::i2cTimeoutMs` from 1 to 1000 ms (default 50). Binding leaves bus
+settings unchanged.
 
 ## Error handling
 
@@ -144,12 +148,14 @@ storage; `Status::detail` carries error-specific numeric evidence.
 | `UNSUPPORTED` | A raw `writeRegister()`/`writeRegisters()` targeted a Configuration register. Use the named direction APIs so latches are preloaded first. |
 | `IN_PROGRESS`, `NO_RESULT`, `CANCELLED` | Cooperative lifecycle evidence; keep the exact request ID and consume each terminal result once. `IN_PROGRESS` is also the success reply of `startApplyImage()`/`startVerifyImage()`/`startReadInputs()` admission. |
 
-Read output parameters only when the corresponding receive completed. Input
-APIs deliberately retain valid received data even if the following mandatory
-pointer park fails; in that case the returned `Status` reports the park failure
-while the data output is valid. Cooperative callers use
-`OperationResult::observed.valid(PAIR_INPUTS)` and the cleanup fields to make
-the same distinction explicitly.
+A synchronous input read can return an error after receiving valid data
+if the pointer park fails. If both transfers fail, the read error takes
+precedence. Use the cooperative result to distinguish these cases explicitly.
+Check `result.observed.valid(PAIR_INPUTS)` and the cleanup fields.
+
+`readObservedState()` leaves the caller's sample unchanged on an unbound or
+busy rejection. A transfer failure returns the partial sample from this call.
+Check `validPairs` before using it.
 
 ## Typed synchronous APIs
 
@@ -209,36 +215,32 @@ logic out of application code.
 
 ## Cooperative operations
 
-The driver has one fixed operation slot. Starting an operation admits work but
-performs zero I2C and returns `Err::IN_PROGRESS`. A nonzero request ID identifies
-every poll, cancellation, timeout, and result take.
+The driver has one operation slot. The owner supplies a nonzero request ID
+and a monotonic millisecond timestamp. A successful start returns
+`IN_PROGRESS` without doing I2C. Only schedule polls for an admitted request.
 
 ```cpp
-PCA9555::RegisterImage target;
-target.outputs = 0xFFFF;     // desired output latches
-target.polarity = 0x0000;    // normal input polarity
-target.directions = 0xFFFF;  // all pins input
-
-const uint32_t requestId = 17;
-const uint32_t admittedAtMs = nowMs();
-PCA9555::Status status = device.startApplyImage(
-    requestId, target, admittedAtMs, 100);
-
-while (status.inProgress()) {
-  uint8_t used = 0;
-  status = device.pollOperation(requestId, nowMs(), 1, used);
-  // Return to the owner scheduler after this bounded poll.
+// Call once, then retain the request ID if admission succeeded.
+PCA9555::Status startApply(uint32_t id, uint32_t nowMs) {
+  const PCA9555::RegisterImage target{0xFFFF, 0x0000, 0xFFFF};
+  return device.startApplyImage(id, target, nowMs, 100);
 }
 
-PCA9555::OperationResult result;
-status = device.takeOperationResult(requestId, result);
-if (status.ok() && result.outcome == PCA9555::OperationOutcome::SUCCEEDED) {
-  // The complete image was read back and matched.
+// Call once per owner cycle with a fresh timestamp. Budget one callback.
+PCA9555::Status pollApply(uint32_t id, uint32_t nowMs,
+                          PCA9555::OperationResult& result) {
+  uint8_t used = 0;
+  const auto status = device.pollOperation(id, nowMs, 1, used);
+  if (status.inProgress() || !device.operationResultPending()) return status;
+
+  const auto taken = device.takeOperationResult(id, result);
+  return taken.ok() ? result.status : taken;
 }
 ```
 
-In a real cooperative owner, do not use a blocking loop. Poll once per owner
-cycle with the intended transaction budget.
+While `pollApply()` returns `IN_PROGRESS`, keep the request scheduled. Once
+the owner takes its result, inspect it even on failure. A successful take
+confirms delivery. The operation itself can still have failed.
 
 ### Fixed transfer bounds
 
@@ -253,12 +255,12 @@ These bounds are exposed as `MAX_APPLY_IMAGE_TRANSACTIONS`,
 pointer-park transfer after a completed input read, or after a failed receive
 whose command may have reached the chip, is mandatory and cannot be disabled.
 
-The whole-operation timeout must be from 1 through `INT32_MAX` milliseconds.
-Deadline comparison is wrap-safe. Before each cooperative callback, the driver
-derives a positive per-transfer allowance no greater than
-`Config::i2cTimeoutMs` and shares the remaining deadline budget across the
-callbacks allowed in that poll. A callback already in progress remains
-synchronous and is bounded by that supplied allowance.
+Set the whole-operation timeout to 1 through `INT32_MAX` milliseconds.
+Each poll checks the wrap-safe deadline once at entry. It divides the
+remaining allowance among the callbacks it can issue, with a minimum of
+1 ms each and a maximum of `Config::i2cTimeoutMs`. A zero budget performs
+no transfer. An owed pointer park can run after the deadline with the full
+configured callback timeout.
 
 Cancellation and caller-forced timeout are cooperative. If an input read
 completed, or its command phase may have reached the chip before the receive
@@ -305,18 +307,14 @@ protocol state established per pair by a complete, certain write or matching
 readback during explicit apply or verify. `ObservedState` is
 readback evidence and never becomes caller intent implicitly.
 
-Relevant evidence is explicit:
-
-- `ObservedState::validPairs`: complete register pairs read as observation;
-- `shadowValidPairs`: protocol-shadow pairs safe for cached RMW;
-- `mismatchPairs`: observed writable pairs that did not match the expected
-  image;
-- `uncertainPairs`: driver-wide pairs whose hardware effect cannot be proved.
-  In an `ObservedState` snapshot this evidence is independent of `validPairs`,
-  so it can name a pair that the same read did not successfully observe;
-- `WriteEffect`: whether one callback's relevant device-side transmit phase was
-  not attempted, committed, or may have committed. Successful apply/verify
-  outcomes and readback evidence report operation-level verification separately.
+| Evidence | Interpretation |
+| --- | --- |
+| `ObservedState::validPairs` | Complete pairs sampled in one transfer per pair. A later scalar observation clears the corresponding validity bit. |
+| `shadowValidPairs()` | Writable pairs available for cached updates. |
+| `lastObservedState().mismatchPairs` | Contradictions with a valid protocol shadow. |
+| `OperationResult::mismatchPairs` | Differences from the caller's expected image. The hardware can still match an earlier shadow. |
+| `uncertainPairs()` | Driver-wide ambiguous write effects. Snapshot uncertainty can include pairs outside that sample's `validPairs`. |
+| `WriteEffect` | Evidence about the transmit phase of a single callback. It cannot establish complete-image verification. |
 
 When a write may have committed, the affected shadow is invalidated before a
 later cached update can overwrite unrelated bits. Use `startVerifyImage()` to
@@ -324,11 +322,8 @@ reconcile pairs whose readback matches a complete known expectation, or
 `startApplyImage()` to write and verify a complete safe image. The library does
 not select that image or retry it.
 
-Raw reads update observed evidence and invalidate a protocol-shadow pair when
-readback contradicts it; they never adopt readback as caller intent. Raw
-Configuration-register writes are rejected because they bypass latch preload.
-Other raw writes invalidate the whole affected shadow pair before the attempt
-and only re-establish it after a complete two-register write.
+The [register reference](docs/register_reference.md) explains how raw access
+affects the shadow, which registers are writable and how odd addresses wrap.
 
 ## Health and ownership
 
@@ -339,34 +334,30 @@ and only re-establish it after a complete two-register write.
 - `DEGRADED`: bound, with a tracked transport failure since the latest tracked
   success.
 
-Health counters and timestamps are observational. They never suppress a
-requested transfer. `probe()` is a diagnostic raw transfer and does not update
-health. The errata pointer park counts only when it fails, so a successful
-cleanup transfer cannot clear the DEGRADED state produced by the input read it
-follows. Nonzero cached read-modify-write requests reassert their complete
-register pair even when the requested value already matches the shadow; empty
-masks remain bus-silent no-ops. This makes the returned status current transport
-evidence, but only `probe()` is the explicit address-liveness diagnostic. The
-caller decides absence policy, retry eligibility, device health, and bus
-recovery.
+A successful bind resets the counters. Tracked failures increment them even
+when a later cleanup succeeds. A successful pointer park leaves health
+unchanged. A failed park counts as a failure. The diagnostic `probe()` never
+updates health. The caller decides when to retry or recover the bus.
+
+Set `Config::nowMs` for health and synchronous observation timestamps.
+Without that hook they are zero. Cooperative observations use the timestamp
+passed to `pollOperation()`. Use the same time base for both.
+
+Nonzero cached updates reassert the whole register pair even when the value
+already matches the shadow. Health counters never suppress a requested
+transfer.
 
 The class is non-copyable, non-movable, single-threaded, non-reentrant, and not
 ISR-safe. Keep it in stable storage and serialize every call through one owner.
 
 ## Interrupt errata
 
-`readInputs()`, `clearInterrupts()`, and cooperative input service read both
-input ports and then write the nonzero safe command byte used by the TI errata
-workaround. If a failed receive leaves the command phase accepted or uncertain,
-they still attempt the park once and preserve the read error as primary. A
-proven not-attempted command does not need cleanup. These full-pair APIs are the
-recommended INT service path. Scalar `readInput()`/`readPin()` calls read only
-the selected port, then apply the same park rule; they do not service pending
-changes on the other port. The owner must keep each read/park sequence exclusive.
-A park failure remains observable even when input data was read successfully.
-
-`applyInterruptErrataWorkaround()` is an advanced one-transfer diagnostic. It
-does not replace owner-exclusive input service.
+Use `readInputs()` or `startReadInputs()` to service both ports.
+Keep the bus exclusive from the input read through the pointer park,
+including between polls. A scalar read services only the selected port.
+If the park fails, the pointer can still be unsafe. Follow the
+[interrupt and errata notes](docs/register_reference.md)
+before allowing another target read.
 
 ## Migration from 2.x
 
@@ -393,10 +384,17 @@ Version 3.0.0 is a breaking release:
 
 ## Examples and validation
 
-- `examples/01_basic_bringup_cli` is the Arduino bring-up and HIL CLI.
-- `examples/espidf_basic` is a native ESP-IDF example with no Arduino facade.
-- `examples/common` is example-only glue, not library API or a production bus
-  manager.
+- The [Arduino CLI](https://github.com/janhavelka/PCA9555/blob/main/examples/01_basic_bringup_cli/main.cpp) uses Wire and
+  supports the serial HIL runner. Review pins in `examples/common/BoardConfig.h`
+  and the device address in `setup()` before use.
+- The [native ESP-IDF CLI](https://github.com/janhavelka/PCA9555/blob/main/examples/espidf_basic/README.md) owns its bus and
+  console independently. The Arduino helpers in `examples/common/` are
+  example-only code.
+
+Both examples bind passively and probe explicitly. Neither establishes
+register shadows at startup. On ESP32 the Arduino example also pulses SCL,
+generates a STOP and scans the bus before binding. Check bus ownership,
+wiring and loads before booting the example.
 
 Both CLIs accept 1 through 10,000 cycles for `stress` (default 10) and
 `stress_mix` (default 50). Mixed stress drives outputs and requires a final
@@ -407,31 +405,17 @@ register starts `2` through `5`. Configuration registers `6` and `7` are
 intentionally rejected; use the named direction commands so output latches are
 preloaded safely before pins become outputs.
 
-The `recover` CLI spelling is retained for operator familiarity, but it now
-means: apply the example's explicit image of high output latches, normal
-polarity, and all pins input. It is application policy, not a library bus
-recovery API.
+`recover confirm` applies the example fixture image with high output
+latches, normal polarity and all pins set to input. It can change levels
+on active outputs before changing direction. It does not repair the bus
+or restore the previous settings.
 
 ## Documentation
 
-The documentation index at `docs/README.md` separates public API guidance,
-chip/register facts, hardware evidence, and remaining validation work. Public
-API details are maintained in the headers under `include/PCA9555/`.
-
-Generate the local HTML reference with:
-
-```bash
-doxygen Doxyfile
-```
-
-Open `docs/doxygen/html/index.html` after generation. Generated HTML is ignored
-by Git and is not shipped in the library package. Doxygen treats undocumented
-public symbols and documentation errors as failures; internal example helpers
-are intentionally outside the generated API surface.
-
-See the [hardware validation runbook](docs/hardware_validation.md) for the
-evidence still required on real hardware and the limits on field-readiness
-claims.
+See the [documentation index](https://github.com/janhavelka/PCA9555/blob/main/docs/README.md) for chip references and the
+[contributor guide](CONTRIBUTING.md) for build and test commands. Run
+`doxygen Doxyfile` from the repository root to generate the API reference at
+`docs/doxygen/html/index.html`. The generated HTML stays outside the package.
 
 ## License
 

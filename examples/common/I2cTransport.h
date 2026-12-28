@@ -75,8 +75,7 @@ class ScopedWireTimeout {
  * rejected by the driver as an incomplete successful transport.
  */
 inline PCA9555::TransportResult mapWireResult(
-    uint8_t result,
-    PCA9555::WriteEffect writeEffect = PCA9555::WriteEffect::NOT_APPLICABLE) {
+    uint8_t result, PCA9555::WriteEffect writeEffect) {
   switch (result) {
     case 1:
       return PCA9555::TransportResult::Error(

@@ -1,7 +1,5 @@
 #include "PCA9555/PCA9555.h"
 
-#include <climits>
-
 namespace PCA9555 {
 namespace {
 
@@ -179,9 +177,6 @@ Status PCA9555::_mapTransportResult(const TransportResult& result,
         result.completedRxBytes == expectedRx) {
       return Status::Ok();
     }
-    if (registerWrite && effect != WriteEffect::NOT_ATTEMPTED) {
-      effect = WriteEffect::MAY_HAVE_COMMITTED;
-    }
     return Status::Error(Err::I2C_ERROR, "incomplete successful transport",
                          result.detail);
   }
@@ -211,8 +206,8 @@ Status PCA9555::_i2cWriteReadRaw(const uint8_t* txBuf, size_t txLen,
     commandEffect = WriteEffect::NOT_ATTEMPTED;
     return bound;
   }
-  const uint32_t timeout = _operationTimeoutActive ? _callbackTimeoutMs
-                                                    : _config.i2cTimeoutMs;
+  const uint32_t timeout = _insideOperationTransfer ? _callbackTimeoutMs
+                                                   : _config.i2cTimeoutMs;
   const TransportResult result = _config.i2cWriteRead(
       _config.i2cAddress, txBuf, txLen, rxBuf, rxLen, timeout, _config.i2cUser);
   return _mapTransportResult(result, txLen, rxLen, false, commandEffect);
@@ -222,8 +217,8 @@ Status PCA9555::_i2cWriteRaw(const uint8_t* buf, size_t len,
                              WriteEffect& effect) {
   const Status bound = _boundStatus();
   if (!bound.ok()) return bound;
-  const uint32_t timeout = _operationTimeoutActive ? _callbackTimeoutMs
-                                                    : _config.i2cTimeoutMs;
+  const uint32_t timeout = _insideOperationTransfer ? _callbackTimeoutMs
+                                                   : _config.i2cTimeoutMs;
   const TransportResult result = _config.i2cWrite(
       _config.i2cAddress, buf, len, timeout, _config.i2cUser);
   return _mapTransportResult(result, len, 0U, true, effect);
@@ -355,7 +350,7 @@ void PCA9555::_syncObservedRegister(uint8_t reg, uint8_t value,
 }
 
 Status PCA9555::_readRegs(uint8_t startReg, uint8_t* buf, size_t len,
-                          bool tracked, WriteEffect* commandEffect) {
+                          WriteEffect* commandEffect) {
   if (commandEffect != nullptr) {
     *commandEffect = WriteEffect::NOT_ATTEMPTED;
   }
@@ -370,9 +365,7 @@ Status PCA9555::_readRegs(uint8_t startReg, uint8_t* buf, size_t len,
   }
   const uint8_t command = startReg;
   WriteEffect localEffect = WriteEffect::NOT_ATTEMPTED;
-  const Status status = tracked
-      ? _i2cWriteReadTracked(&command, 1U, buf, len, localEffect)
-      : _i2cWriteReadRaw(&command, 1U, buf, len, localEffect);
+  const Status status = _i2cWriteReadTracked(&command, 1U, buf, len, localEffect);
   // Only a callback attempt can invalidate retained full-pair evidence. Local
   // preflight failures returned above (for example BUSY) leave the timestamped
   // historical observation intact.
@@ -385,8 +378,7 @@ Status PCA9555::_readRegs(uint8_t startReg, uint8_t* buf, size_t len,
 }
 
 Status PCA9555::_writeRegs(uint8_t startReg, const uint8_t* buf, size_t len,
-                           uint8_t affectedPair, uint16_t intended,
-                           bool establishWholePair, bool tracked) {
+                           uint8_t affectedPair, uint16_t intended) {
   const Status bound = _boundStatus();
   if (!bound.ok()) return bound;
   if (_operation.active && !_insideOperationTransfer) {
@@ -399,13 +391,11 @@ Status PCA9555::_writeRegs(uint8_t startReg, const uint8_t* buf, size_t len,
   uint8_t tx[3] = {startReg, 0U, 0U};
   for (size_t i = 0; i < len; ++i) tx[i + 1U] = buf[i];
   WriteEffect effect = WriteEffect::NOT_APPLICABLE;
-  const Status status = tracked ? _i2cWriteTracked(tx, len + 1U, effect)
-                                : _i2cWriteRaw(tx, len + 1U, effect);
+  const Status status = _i2cWriteTracked(tx, len + 1U, effect);
   _lastWriteEffect = effect;
   if (effect == WriteEffect::MAY_HAVE_COMMITTED) {
     _invalidateShadowPair(affectedPair);
-  } else if (status.ok() && effect == WriteEffect::COMMITTED &&
-             establishWholePair) {
+  } else if (status.ok() && effect == WriteEffect::COMMITTED && len == 2U) {
     _establishShadowPair(affectedPair, intended);
   }
   return status;
@@ -413,7 +403,7 @@ Status PCA9555::_writeRegs(uint8_t startReg, const uint8_t* buf, size_t len,
 
 Status PCA9555::_readPair(uint8_t startReg, uint16_t& value, uint32_t nowMs) {
   uint8_t data[2] = {0U, 0U};
-  const Status status = _readRegs(startReg, data, 2U, true);
+  const Status status = _readRegs(startReg, data, 2U);
   if (!status.ok()) return status;
   value = static_cast<uint16_t>(data[0] |
                                 (static_cast<uint16_t>(data[1]) << 8U));
@@ -421,19 +411,17 @@ Status PCA9555::_readPair(uint8_t startReg, uint16_t& value, uint32_t nowMs) {
   return Status::Ok();
 }
 
-Status PCA9555::_writePair(uint8_t startReg, uint16_t value, bool tracked) {
+Status PCA9555::_writePair(uint8_t startReg, uint16_t value) {
   const uint8_t data[2] = {static_cast<uint8_t>(value & 0xFFU),
                            static_cast<uint8_t>((value >> 8U) & 0xFFU)};
-  return _writeRegs(startReg, data, 2U, pairForRegister(startReg), value, true,
-                    tracked);
+  return _writeRegs(startReg, data, 2U, pairForRegister(startReg), value);
 }
 
 Status PCA9555::_writePort(uint8_t reg, uint8_t value, uint8_t pair,
                            uint16_t intendedCombined) {
   const bool pairWasValid = (_shadowValidPairs & pair) != 0U &&
                             (_uncertainPairs & pair) == 0U;
-  const Status status = _writeRegs(reg, &value, 1U, pair, intendedCombined,
-                                   false, true);
+  const Status status = _writeRegs(reg, &value, 1U, pair, intendedCombined);
   if (status.ok() && pairWasValid) _establishShadowPair(pair, intendedCombined);
   return status;
 }
@@ -445,7 +433,7 @@ Status PCA9555::_readWritablePortRegister(uint8_t baseReg, Port port,
   if (!validPort(port)) return Status::Error(Err::INVALID_PARAM, "invalid port");
   const uint8_t reg = portRegister(baseReg, port);
   uint8_t observed = 0U;
-  const Status status = _readRegs(reg, &observed, 1U, true);
+  const Status status = _readRegs(reg, &observed, 1U);
   if (status.ok()) {
     value = observed;
     _syncObservedRegister(reg, observed, _nowMs());
@@ -478,10 +466,8 @@ Status PCA9555::_readInputPair(PortData& data, bool& readCompleted) {
 
 Status PCA9555::_readInputRegisters(uint8_t startReg, uint8_t* buf,
                                     size_t len, bool& readCompleted) {
-  readCompleted = false;
   WriteEffect commandEffect = WriteEffect::NOT_ATTEMPTED;
-  const Status readStatus =
-      _readRegs(startReg, buf, len, true, &commandEffect);
+  const Status readStatus = _readRegs(startReg, buf, len, &commandEffect);
   readCompleted = readStatus.ok();
   if (commandEffect == WriteEffect::NOT_ATTEMPTED) return readStatus;
 
@@ -579,7 +565,6 @@ Status PCA9555::_startOperation(OperationKind kind, uint32_t requestId,
   _operation.result.requestId = requestId;
   _operation.result.kind = kind;
   _operation.result.outcome = OperationOutcome::ACTIVE;
-  _operation.result.observed = ObservedState{};
   return Status::Error(Err::IN_PROGRESS, "operation admitted");
 }
 
@@ -615,8 +600,6 @@ void PCA9555::_compareObserved(uint8_t pair, uint16_t expected) {
     // Apply and explicit verify both carry a complete caller-owned image.
     // Matching readback is therefore sufficient to reconcile protocol state.
     _establishShadowPair(pair, expected);
-    _observed.mismatchPairs = static_cast<uint8_t>(
-        _observed.mismatchPairs & ~pair);
   }
 }
 
@@ -632,7 +615,6 @@ void PCA9555::_finishOperation(OperationOutcome outcome, const Status& status,
   _operation.active = false;
   _operation.resultPending = true;
   _operation.phase = OperationPhase::COMPLETE;
-  _operationTimeoutActive = false;
   _callbackTimeoutMs = 0U;
 }
 
@@ -765,8 +747,7 @@ Status PCA9555::_executeOperationTransfer(uint32_t nowMs) {
     case OperationPhase::READ_INPUTS: {
       uint8_t data[2] = {0U, 0U};
       WriteEffect commandEffect = WriteEffect::NOT_ATTEMPTED;
-      status = _readRegs(cmd::REG_INPUT_PORT_0, data, 2U, true,
-                         &commandEffect);
+      status = _readRegs(cmd::REG_INPUT_PORT_0, data, 2U, &commandEffect);
       if (status.ok()) {
         value = static_cast<uint16_t>(data[0] |
                                       (static_cast<uint16_t>(data[1]) << 8U));
@@ -884,36 +865,27 @@ Status PCA9555::pollOperation(uint32_t requestId, uint32_t nowMs,
                           ? transactionBudget
                           : operationRemaining;
   uint32_t timeoutAllowanceMs = _operation.deadlineMs - nowMs;
-  if (static_cast<int32_t>(timeoutAllowanceMs) > 0 &&
-      timeoutAllowanceMs < callLimit) {
+  if (!deadlineAtEntry && timeoutAllowanceMs < callLimit) {
     // Every callback receives at least 1 ms, so no more callbacks can fit than
     // the number of whole milliseconds remaining in the operation deadline.
     callLimit = static_cast<uint8_t>(timeoutAllowanceMs);
   }
-  if (callLimit == 0U) callLimit = 1U;
 
   while (_operation.active && transactionsUsed < callLimit) {
     if (deadlineAtEntry) {
       _callbackTimeoutMs = _config.i2cTimeoutMs;
     } else {
       const uint8_t callsLeft = static_cast<uint8_t>(callLimit - transactionsUsed);
-      uint32_t fairShare = timeoutAllowanceMs / callsLeft;
-      if (fairShare == 0U) fairShare = 1U;
+      // The call limit reserves at least 1 ms for each remaining callback.
+      const uint32_t fairShare = timeoutAllowanceMs / callsLeft;
       _callbackTimeoutMs = fairShare < _config.i2cTimeoutMs
                                ? fairShare
                                : _config.i2cTimeoutMs;
-      if (_callbackTimeoutMs == 0U) _callbackTimeoutMs = 1U;
-      if (timeoutAllowanceMs >= _callbackTimeoutMs) {
-        timeoutAllowanceMs -= _callbackTimeoutMs;
-      } else {
-        timeoutAllowanceMs = 0U;
-      }
+      timeoutAllowanceMs -= _callbackTimeoutMs;
     }
-    _operationTimeoutActive = true;
     _insideOperationTransfer = true;
     _executeOperationTransfer(nowMs);
     _insideOperationTransfer = false;
-    _operationTimeoutActive = false;
     ++transactionsUsed;
     if (_operation.result.transactionsUsed != UINT8_MAX) {
       ++_operation.result.transactionsUsed;
@@ -1030,13 +1002,8 @@ Status PCA9555::writePin(Pin pin, Level level) {
   if (!isValidPin(pin) || !validLevel(level)) {
     return Status::Error(Err::INVALID_PARAM, "invalid pin or level");
   }
-  const Status clean = _shadowStatus(PAIR_OUTPUTS);
-  if (!clean.ok()) return clean;
   const PinMask mask = pinMask(pin);
-  const uint16_t desired = level == Level::HIGH_LEVEL
-                               ? static_cast<uint16_t>(_shadow.outputs | mask)
-                               : static_cast<uint16_t>(_shadow.outputs & ~mask);
-  return _writePair(cmd::REG_OUTPUT_PORT_0, desired);
+  return level == Level::HIGH_LEVEL ? setOutputBits(mask) : clearOutputBits(mask);
 }
 
 Status PCA9555::writePin(Pin pin, bool high) {
@@ -1063,11 +1030,7 @@ Status PCA9555::readOutputPin(Pin pin, bool& high) {
 }
 
 Status PCA9555::preloadOutput(Pin pin, Level level) {
-  if (!isValidPin(pin) || !validLevel(level)) {
-    return Status::Error(Err::INVALID_PARAM, "invalid pin or level");
-  }
-  return preloadOutputs(pinMask(pin),
-                        level == Level::HIGH_LEVEL ? pinMask(pin) : 0U);
+  return writePin(pin, level);
 }
 
 Status PCA9555::preloadOutput(Pin pin, bool high) {
@@ -1075,15 +1038,11 @@ Status PCA9555::preloadOutput(Pin pin, bool high) {
 }
 
 Status PCA9555::preloadOutputs(PinMask mask, PinMask values) {
-  const Status ready = _shadowStatus(PAIR_NONE);
-  if (!ready.ok()) return ready;
-  if (mask == 0U) return Status::Ok();
-  uint16_t desired = values;
-  if (mask != 0xFFFFU) {
-    const Status clean = _shadowStatus(PAIR_OUTPUTS);
-    if (!clean.ok()) return clean;
-    desired = static_cast<uint16_t>((_shadow.outputs & ~mask) | (values & mask));
-  }
+  if (mask == 0U) return _shadowStatus(PAIR_NONE);
+  const Status clean = _shadowStatus(mask == 0xFFFFU ? PAIR_NONE : PAIR_OUTPUTS);
+  if (!clean.ok()) return clean;
+  const uint16_t desired = static_cast<uint16_t>(
+      (_shadow.outputs & ~mask) | (values & mask));
   return _writePair(cmd::REG_OUTPUT_PORT_0, desired);
 }
 
@@ -1183,10 +1142,6 @@ Status PCA9555::configureInputBits(PinMask mask) {
 }
 
 Status PCA9555::configureOutputBits(PinMask mask) {
-  const Status clean = _shadowStatus(
-      mask == 0U ? PAIR_NONE : PAIR_OUTPUTS | PAIR_DIRECTIONS);
-  if (!clean.ok()) return clean;
-  if (mask == 0U) return Status::Ok();
   return configureOutputs(mask, _shadow.outputs);
 }
 
@@ -1247,13 +1202,8 @@ Status PCA9555::getPortPolarity(Port port, uint8_t& value) {
 
 Status PCA9555::setPinPolarity(Pin pin, bool inverted) {
   if (!isValidPin(pin)) return Status::Error(Err::INVALID_PARAM, "invalid pin");
-  const Status clean = _shadowStatus(PAIR_POLARITY);
-  if (!clean.ok()) return clean;
   const PinMask mask = pinMask(pin);
-  const uint16_t desired = inverted
-      ? static_cast<uint16_t>(_shadow.polarity | mask)
-      : static_cast<uint16_t>(_shadow.polarity & ~mask);
-  return _writePair(cmd::REG_POLARITY_INV_0, desired);
+  return inverted ? setInvertBits(mask) : clearInvertBits(mask);
 }
 
 Status PCA9555::getPinPolarity(Pin pin, bool& inverted) {
@@ -1295,7 +1245,7 @@ Status PCA9555::readRegisters(uint8_t startReg, uint8_t* buf, size_t len) {
   bool readCompleted = false;
   const Status status = pair == PAIR_INPUTS
       ? _readInputRegisters(startReg, values, len, readCompleted)
-      : _readRegs(startReg, values, len, true);
+      : _readRegs(startReg, values, len);
   if (pair != PAIR_INPUTS) readCompleted = status.ok();
   if (!readCompleted) return status;
   for (size_t i = 0U; i < len; ++i) buf[i] = values[i];
@@ -1345,7 +1295,7 @@ Status PCA9555::writeRegisters(uint8_t startReg, const uint8_t* buf,
         : static_cast<uint16_t>(buf[1] |
             (static_cast<uint16_t>(buf[0]) << 8U));
   }
-  return _writeRegs(startReg, buf, len, pair, intended, len == 2U, true);
+  return _writeRegs(startReg, buf, len, pair, intended);
 }
 
 Status PCA9555::applyInterruptErrataWorkaround() {

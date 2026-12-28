@@ -1,28 +1,25 @@
 # Hardware Validation
 
-This runbook owns the hardware-evidence status of the library. It records what
-automated target runs have proved, what remains open, and how to run the HIL
-runner. Full machine transcripts are never committed; keep them under
-`hil_logs/`, which Git ignores.
+The serial runner targets the Arduino ESP32-S3 example. Keep generated
+summaries and any separate captures under `hil_logs/`, which Git ignores.
+An I2C ACK proves address response only. The PCA9555 has no chip-ID register.
 
 ## Evidence On Record
 
-Hardware qualification is scoped to Arduino ESP32-S3. ESP32-S2 and native
-ESP-IDF are build/contract targets only; the S3 evidence does not validate
-native ESP-IDF runtime behavior. An I2C ACK proves address response only — the
-PCA9555 has no documented chip-ID register, so no run can claim chip identity.
+The [July 2026 reports](https://github.com/janhavelka/PCA9555/tree/v3.0.1/docs/reports)
+summarize the following Arduino ESP32-S3 runs. Both carried the verdict
+`OPERATOR_REVIEW_REQUIRED`. They predate v3.0.3 and provide no electrical,
+analyzer, reset or shared-bus evidence. Neither ESP32-S2 nor native ESP-IDF
+has runtime qualification on record.
 
 | Date | Target | Result |
 | --- | --- | --- |
-| 2026-09-09 | Native ESP-IDF ESP32-S2 / ESP32-S3 console follow-up for v3.0.3 | NOT RUN — no board was flashed; local ESP-IDF tooling (`idf.py`) was unavailable. Typed-command handling, idle prompt behavior, and line endings remain unverified on UART, USB CDC, and USB Serial/JTAG. The console gate remains OPEN. |
-| 2026-07-31 | ESP32-S3 on COM4, pioarduino `55.03.311` (Arduino-ESP32 `3.3.11`, ESP-IDF `v5.5.5`), PCA9555 at `0x20`, 400 kHz, SDA GPIO8 / SCL GPIO9 | Release-candidate full and fault plan 46/46; extended command plan 72/72 including all four odd-start paired-register wrap cases, all eight scalar register reads, a 32/32 sweep, a 16/16 walking-one test and 24 complete-image recoveries; the 22 bus-silent CLI guard/rejection cases left every reported health and settings field unchanged. Final health READY with 2,604 tracked successes and zero failures. |
-| 2026-07-22 | ESP32-S3 on COM7 | 73-minute device-side input-read/pointer-park stress, 15,000,000 operations, zero failures. |
+| 2026-07-31 | COM4, v3.0.1 release candidate, pioarduino `55.03.311` (Arduino-ESP32 `3.3.11`, ESP-IDF `v5.5.5`), `0x20`, 400 kHz, SDA GPIO8 / SCL GPIO9 | 46/46 automated results (45 serial commands and one state comparison). The 22 bus-silent CLI guard cases left reported health and settings unchanged. The extended plan passed 72/72 commands including all four odd-start pair reads, eight scalar register reads, a 32/32 sweep, a 16/16 walking-one test and 24 complete-image recoveries. |
+| 2026-07-22 | COM7 | One device-side input-read and pointer-park stress command completed 15,000,000 operations in about 73 minutes with zero reported failures. |
 
-Neither run is electrical, analyzer, reset, or shared-bus evidence, and both
-carry the runner verdict `OPERATOR_REVIEW_REQUIRED`. Every gate in the Open
-Gates table below remains open. Detailed per-run transcripts live in Git
-history; record a new row here when a run closes a gate rather than committing
-another dated report file.
+The COM4 session ended `READY` with 2,604 tracked successes and zero failures.
+Those counters included successful pointer parks. Since v3.0.3 a successful
+park leaves health unchanged. Compare counts only under matching rules.
 
 ## Known Constraint
 
@@ -33,9 +30,9 @@ the strongest uptime evidence. The runner keeps one serial session open by
 default and correlates each known response with command-specific evidence so a
 delayed prompt cannot be mistaken for the next command. Opening the native USB
 CDC port can still reset some boards; do not reopen it during an uptime claim.
-The runner configures DTR/RTS before opening the port, then sends a leading
-newline and the read-only `health` command to establish fresh CLI framing
-without touching I2C or changing PCA9555 state.
+The runner sets DTR/RTS before opening the port. Start with an empty CLI line.
+The leading newline can submit pending input. The following `health` command
+establishes fresh framing without issuing I2C transfers.
 
 ## Run A Target
 
@@ -45,30 +42,44 @@ wiring, fixture, and current limits. Do not externally drive a pin configured
 as an output. The PCA9555 has no software reset; POR testing requires a real
 power cycle.
 
-Build and flash the appropriate example, then install the runner dependency:
+Check bus ownership before powering the board. On ESP32 the Arduino example
+pulses SCL, generates a STOP, initializes Wire, scans the bus and probes the
+configured address at startup. Use a fixture where that sequence is safe.
+Check pins in `examples/common/BoardConfig.h` and the address in `setup()`.
+The runner's `--address` sets the expected scan result and report label.
+It cannot change the firmware address.
+
+Build and flash the ESP32-S3 example separately. For Windows use the
+following commands. On other platforms substitute `python -m platformio`
+for `.\scripts\pio.cmd`.
 
 ```text
-python -m platformio run -e esp32s2dev
-python -m platformio run -e esp32s3dev
-python -m platformio run -e esp32s3dev -t upload
+.\scripts\pio.cmd run -e esp32s3dev -t upload
 python -m pip install pyserial
 ```
 
-The runner does not flash firmware. Its default pass is read-oriented:
+Replace `<PORT>` with the actual serial port. The default commands leave
+output settings alone. Input reads can acknowledge interrupts and change
+the register pointer.
 
 ```text
 python tools/run_i2c_hil.py --port <PORT> --baud 115200 --address 0x20
 ```
 
-Use `--dry-run` to inspect the plan and `--parser-self-test` to test the host
-classifier. Opt in deliberately with `--include-output-tests`, `--include-soak`,
-or `--include-fault-tests`; mutating CLI commands still require `confirm`.
-`--include-fault-tests` runs bus-silent CLI guard checks for invalid arguments,
-unknown commands, and missing confirmations, then proves the bracketing health
-and all reported settings fields are unchanged. It does not inject I2C, wiring,
-power, timeout, or brownout faults; those remain physical operator tests.
-`--timeout-s` sets a minimum for both the command and its recovery. The
-runner never shortens a command's reviewed bound.
+- `--dry-run` records the command plan without opening the port or exercising
+  benchmark and soak loops. `--parser-self-test` tests host classification.
+- `--include-output-tests` permits writes on a safe fixture. Mutating CLI
+  commands still require `confirm`.
+- `--include-soak` enables `stress 1000`. Use `--soak-duration-s` for a timed run.
+- `--include-fault-tests` enables the built-in bus-silent CLI guard checks
+  for invalid arguments, unknown commands and missing confirmations. The
+  runner compares reported health and settings before and after the block.
+  Physical I2C, wiring, timeout and power faults require separate tests.
+- `--commands` replaces the built-in command plan, including the guard block
+  and its state comparison. Declare any required recovery explicitly in
+  JSON command objects.
+- `--timeout-s` sets a minimum for the command and its recovery. The runner
+  preserves longer command-specific bounds.
 
 ### Completion and fixture recovery
 
@@ -126,12 +137,13 @@ For a bounded eight-hour soak on a stable serial channel:
 python tools/run_i2c_hil.py --port <PORT> --soak-duration-s 28800 --soak-command-mix read,outputs,config,polarity,health,probe --report hil_logs/hil-validation-<TARGET>-YYYYMMDD.md
 ```
 
-The runner writes concise Markdown and JSON summaries, not full CLI
-transcripts. Manual rows remain `OPERATOR_CHECK_REQUIRED`, and a serial PASS
-remains `OPERATOR_REVIEW_REQUIRED`, until the checks below have attached
-evidence. Runner output belongs in the ignored `hil_logs/` directory; when a run
-changes the evidence status, edit the table above instead of committing the
-generated file.
+The runner writes Markdown and JSON summaries with bounded evidence.
+A serial failure, timeout or response requiring review yields exit code 1.
+Exit code 0 also covers dry runs, skipped steps and outstanding manual
+checks. Read both the step results and the overall verdict. Manual rows
+remain `OPERATOR_CHECK_REQUIRED`, so even a clean serial run still reports
+`OPERATOR_REVIEW_REQUIRED`. Record new reviewed evidence here and update
+the relevant gates.
 
 ## Open Gates
 

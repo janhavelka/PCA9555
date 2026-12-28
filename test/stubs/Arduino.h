@@ -7,16 +7,9 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
-#include <cstdlib>
-
-// Basic types
-using byte = uint8_t;
 
 // Timing stubs
-inline uint32_t gMillisValue = 0;
-inline void setMillis(uint32_t value) { gMillisValue = value; }
-inline uint32_t millis() { return gMillisValue; }
-inline uint32_t micros() { return 0; }
+inline uint32_t millis() { return 0; }
 inline void delay(uint32_t ms) { (void)ms; }
 inline void delayMicroseconds(uint32_t us) { (void)us; }
 inline void yield() {}
@@ -25,7 +18,6 @@ inline void yield() {}
 inline constexpr int OUTPUT = 1, INPUT_PULLUP = 2, HIGH = 1, LOW = 0;
 inline void pinMode(int, int) {}
 inline void digitalWrite(int, int) {}
-inline int digitalRead(int) { return HIGH; }
 struct EspClass {
   const char* getCoreVersion() const { return "host"; }
   const char* getSdkVersion() const { return "host"; }
@@ -48,7 +40,6 @@ public:
   }
   int available() { return 0; }
   int read() { return -1; }
-  operator bool() { return true; }
 };
 
 extern SerialClass Serial;
@@ -78,7 +69,6 @@ public:
   String substring(size_t start) const {
     return String(_data.substr(start).c_str());
   }
-  int toInt() const { return std::stoi(_data); }
   String& operator+=(char c) { _data += c; return *this; }
   String& operator+=(const char* s) { _data += s; return *this; }
 private:

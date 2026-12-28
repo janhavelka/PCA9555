@@ -84,10 +84,8 @@ static constexpr uint8_t TOTAL_PINS = 16;
 // ============================================================================
 // Interrupt Errata
 // ============================================================================
-// After reading Input Ports, the register pointer is left at 0x00/0x01.
-// If another slave on the bus acknowledges a read, INT may falsely de-assert.
-// Workaround: write a command byte != 0x00 after reading input ports.
-// We use the Output Port 0 register address as a safe parking address.
+// See docs/register_reference.md for the 0x00 selector erratum and bus
+// ownership requirements. The driver parks after reads of either input port.
 // ============================================================================
 
 /// Safe command byte to write after reading input ports (interrupt errata workaround)

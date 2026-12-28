@@ -13,44 +13,28 @@ public:
     (void)freq;
     return _beginResult;
   }
-  bool setClock(uint32_t freq) { (void)freq; return true; }
   void setTimeOut(uint32_t timeoutMs) { _timeoutMs = timeoutMs; }
   uint32_t getTimeOut() const { return _timeoutMs; }
 
-  void beginTransmission(uint8_t addr) { _addr = addr; _txLen = 0; }
-  size_t write(uint8_t data) { _txBuf[_txLen++] = data; return 1; }
+  void beginTransmission(uint8_t) {}
   size_t write(const uint8_t* data, size_t len) {
-    for (size_t i = 0; i < len && _txLen < sizeof(_txBuf); i++) {
-      _txBuf[_txLen++] = data[i];
-    }
+    if (len != 0U) _lastCommand = data[0];
     return len;
   }
+  uint8_t lastCommand() const { return _lastCommand; }
   uint8_t endTransmission(bool stop = true) { (void)stop; return _endTransmissionResult; }
 
   size_t requestFrom(uint8_t addr, size_t len) {
     (void)addr;
-    if (_requestFromOverrideEnabled) {
-      _rxLen = _requestFromOverride;
-    } else {
-      _rxLen = len;
-    }
-    _rxIdx = 0;
-    return _rxLen;
+    _remaining = _requestFromOverrideEnabled ? _requestFromOverride : len;
+    return _remaining;
   }
 
-  int available() { return _rxLen - _rxIdx; }
+  int available() const { return static_cast<int>(_remaining); }
   int read() {
-    if (_rxIdx < _rxLen) {
-      return _rxBuf[_rxIdx++];
-    }
-    return -1;
-  }
-
-  // Test helper: set data to return on next read
-  void _setReadData(const uint8_t* data, size_t len) {
-    for (size_t i = 0; i < len && i < sizeof(_rxBuf); i++) {
-      _rxBuf[i] = data[i];
-    }
+    if (_remaining == 0U) return -1;
+    --_remaining;
+    return 0;
   }
 
   void _setEndTransmissionResult(uint8_t result) { _endTransmissionResult = result; }
@@ -59,18 +43,11 @@ public:
     _requestFromOverrideEnabled = true;
     _requestFromOverride = len;
   }
-  void _clearRequestFromOverride() { _requestFromOverrideEnabled = false; }
   void _setBeginResult(bool result) { _beginResult = result; }
 
-  void end() {}
-
 private:
-  uint8_t _addr = 0;
-  uint8_t _txBuf[64] = {};
-  size_t _txLen = 0;
-  uint8_t _rxBuf[64] = {};
-  size_t _rxLen = 0;
-  size_t _rxIdx = 0;
+  uint8_t _lastCommand = 0;
+  size_t _remaining = 0;
   uint32_t _timeoutMs = 0;
   uint8_t _endTransmissionResult = 0;
   bool _requestFromOverrideEnabled = false;

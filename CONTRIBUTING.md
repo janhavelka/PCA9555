@@ -27,7 +27,8 @@ doxygen Doxyfile
 ```
 
 On Windows use `.\scripts\pio.cmd <arguments>` in place of
-`python -m platformio`; it selects the VS Code-managed PlatformIO installation.
+`python -m platformio`. The package check uses the same wrapper automatically
+to select the VS Code-managed PlatformIO installation.
 
 CI additionally builds `examples/espidf_basic` for `esp32s2` and `esp32s3` with
 ESP-IDF v5.4. Build it locally with `idf.py set-target <target> build` from that

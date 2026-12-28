@@ -1,10 +1,8 @@
 /// @file test_basic.cpp
 /// @brief Native behavior and fault-injection tests for the passive PCA9555 driver.
 
-#include <climits>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 
 #include <unity.h>
 
@@ -2741,6 +2739,7 @@ void test_wire_init_reports_begin_failure() {
   TEST_ASSERT_TRUE(transport::initWire(8, 9, 400000U, 50U));
 }
 
+void test_cli_port_direction_aliases_require_confirmation();
 void test_cli_stress_admission();
 
 int main() {
@@ -2823,6 +2822,7 @@ int main() {
   RUN_TEST(test_wire_read_adapter_reports_command_phase_evidence);
   RUN_TEST(test_wire_adapter_probe_reports_address_nack_and_stays_health_neutral);
   RUN_TEST(test_wire_init_reports_begin_failure);
+  RUN_TEST(test_cli_port_direction_aliases_require_confirmation);
   RUN_TEST(test_cli_stress_admission);
 
   return UNITY_END();

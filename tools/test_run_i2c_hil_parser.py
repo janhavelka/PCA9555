@@ -170,6 +170,7 @@ def test_dynamic_full_function_commands_have_expected_pass_patterns() -> None:
         ("dir 0 out confirm", "Pin 0 (P00) set to OUTPUT", "direction"),
         ("wport 0 0xAA confirm", "Port 0 output latch set to 0xAA", "port_write"),
         ("dport 0 0x00 confirm", "Port 0 config set to 0x00", "direction"),
+        ("dir port 1 0xFF confirm", "Port 1 config set to 0xFF", "direction"),
         ("pol 0 1 confirm", "Pin 0 (P00) polarity set to INVERTED", "polarity"),
         ("wpol 0 0x00 confirm", "Port 0 polarity set to 0x00", "polarity"),
         ("rreg 2", "Reg 0x02 = 0xAA", "register_read"),
@@ -874,11 +875,6 @@ def test_setup_and_benchmark_never_add_spurious_recovery() -> None:
                opt_in=False, exit_code=0)
 
 
-def test_fail_verdict_maps_to_nonzero_exit() -> None:
-    assert_equal(runner.exit_code_for_verdict("FAIL"), 1, "FAIL verdict must fail the process")
-    assert_equal(runner.exit_code_for_verdict("OPERATOR_REVIEW_REQUIRED"), 0, "manual-review verdict remains usable")
-
-
 def make_result(serial_result: str):
     return runner.CommandResult(
         command=serial_result.lower(),
@@ -893,16 +889,21 @@ def make_result(serial_result: str):
     )
 
 
+def test_fail_verdict_maps_to_nonzero_exit() -> None:
+    for status in ("FAIL", "TIMEOUT"):
+        results = [make_result(status)]
+        assert_equal(runner.final_verdict(results, False), "FAIL", "failed serial verdict")
+        assert_equal(runner.exit_code_for_results(results, False), 1, "fail the process")
+    manual = [make_result("OPERATOR_CHECK_REQUIRED")]
+    assert_equal(runner.final_verdict(manual, False), "OPERATOR_REVIEW_REQUIRED", "manual verdict")
+    assert_equal(runner.exit_code_for_results(manual, False), 0, "manual review alone is not a failure")
+
+
 def test_serial_anomaly_maps_to_nonzero_exit_without_failing_manual_rows() -> None:
     assert_equal(
         runner.exit_code_for_results([make_result("SERIAL_OK_OR_REVIEW")], False),
         1,
         "serial review captures must fail the process for unattended gates",
-    )
-    assert_equal(
-        runner.exit_code_for_results([make_result("OPERATOR_CHECK_REQUIRED")], False),
-        0,
-        "manual operator rows alone should not fail the runner process",
     )
     assert_equal(
         runner.exit_code_for_results([make_result("SKIPPED_UNSAFE")], False),

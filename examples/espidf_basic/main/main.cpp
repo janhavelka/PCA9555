@@ -142,7 +142,7 @@ int timeoutArg(uint32_t timeoutMs) {
 
 PCA9555::TransportResult mapI2c(
     esp_err_t err, size_t txBytes, size_t rxBytes,
-    PCA9555::WriteEffect writeEffect = PCA9555::WriteEffect::NOT_APPLICABLE) {
+    PCA9555::WriteEffect writeEffect) {
   if (err == ESP_OK) {
     return PCA9555::TransportResult::Ok(txBytes, rxBytes);
   }
@@ -511,6 +511,7 @@ void printHelp() {
   puts("  pattern <VALUE> / pat <VALUE> [confirm] | sweep [delay_ms] [confirm] | walk [delay_ms] [confirm]");
   puts("  allhigh [confirm] | alllow [confirm] | drv / health | probe | recover [confirm] | verbose [0|1]");
   puts("  selftest [confirm] | stress [N] | stress_mix [N] [confirm]");
+  puts("  N = 1..10000 cycles for stress (default 10) and stress_mix (default 50)");
 }
 
 void scanBus() {
@@ -976,62 +977,45 @@ void cmdMask(const char* args, MaskCommand command) {
   const char* canonical = "setbits";
   const char* changeVerb = "set output latch bits HIGH for";
   const char* reason = CONFIRM_REASON_OUTPUT;
-  const char* opLabel = "setbits";
+  const char* direction = "";
   switch (command) {
     case MaskCommand::SET_OUTPUT:
-      canonical = "setbits";
-      changeVerb = "set output latch bits HIGH for";
-      reason = CONFIRM_REASON_OUTPUT;
-      opLabel = "setbits";
       break;
     case MaskCommand::CLEAR_OUTPUT:
       canonical = "clearbits";
       changeVerb = "clear output latch bits LOW for";
-      reason = CONFIRM_REASON_OUTPUT;
-      opLabel = "clearbits";
       break;
     case MaskCommand::TOGGLE_OUTPUT:
       canonical = "togglebits";
       changeVerb = "toggle output latch bits selected by";
-      reason = CONFIRM_REASON_OUTPUT;
-      opLabel = "togglebits";
       break;
     case MaskCommand::DIR_INPUT:
       canonical = "dirin";
       changeVerb = "configure pins selected by";
       reason = CONFIRM_REASON_DIRECTION;
-      opLabel = "dirin";
+      direction = " as inputs";
       break;
     case MaskCommand::DIR_OUTPUT:
       canonical = "dirout";
       changeVerb = "configure pins selected by";
       reason = CONFIRM_REASON_DIRECTION;
-      opLabel = "dirout";
+      direction = " as outputs";
       break;
     case MaskCommand::INVERT_SET:
       canonical = "invertset";
       changeVerb = "enable polarity inversion for pins selected by";
       reason = CONFIRM_REASON_POLARITY;
-      opLabel = "invertset";
       break;
     case MaskCommand::INVERT_CLEAR:
       canonical = "invertclr";
       changeVerb = "disable polarity inversion for pins selected by";
       reason = CONFIRM_REASON_POLARITY;
-      opLabel = "invertclr";
       break;
   }
 
   char wouldChange[112] = {};
   char confirmedCommand[64] = {};
-  snprintf(wouldChange, sizeof(wouldChange), "%s mask 0x%04X", changeVerb, mask);
-  if (command == MaskCommand::DIR_INPUT) {
-    snprintf(wouldChange, sizeof(wouldChange),
-             "configure pins selected by mask 0x%04X as inputs", mask);
-  } else if (command == MaskCommand::DIR_OUTPUT) {
-    snprintf(wouldChange, sizeof(wouldChange),
-             "configure pins selected by mask 0x%04X as outputs", mask);
-  }
+  snprintf(wouldChange, sizeof(wouldChange), "%s mask 0x%04X%s", changeVerb, mask, direction);
   snprintf(confirmedCommand, sizeof(confirmedCommand), "%s 0x%04X confirm", canonical, mask);
   if (!requireConfirmation(confirmed, wouldChange, reason, confirmedCommand)) {
     return;
@@ -1047,7 +1031,7 @@ void cmdMask(const char* args, MaskCommand command) {
     case MaskCommand::INVERT_SET: st = gDev.setInvertBits(mask); break;
     case MaskCommand::INVERT_CLEAR: st = gDev.clearInvertBits(mask); break;
   }
-  printStatus(opLabel, st);
+  printStatus(canonical, st);
 }
 
 void cmdWriteReg(const char* args) {
@@ -1843,14 +1827,14 @@ void handleCommand(char* line) {
     cmdTogglePin(full + 7);
   } else if (strncmp(full, "dir pin ", 8) == 0) {
     cmdSetDirection(full + 8);
+  } else if (strncmp(full, "dir port ", 9) == 0) {
+    cmdSetPortDirection(full + 9);
   } else if (strncmp(full, "dir ", 4) == 0) {
     cmdSetDirection(full + 4);
   } else if (strncmp(full, "write port ", 11) == 0) {
     cmdWritePort(full + 11);
   } else if (strncmp(full, "wport ", 6) == 0) {
     cmdWritePort(full + 6);
-  } else if (strncmp(full, "dir port ", 9) == 0) {
-    cmdSetPortDirection(full + 9);
   } else if (strncmp(full, "dport ", 6) == 0) {
     cmdSetPortDirection(full + 6);
   } else if (strncmp(full, "polarity pin ", 13) == 0) {

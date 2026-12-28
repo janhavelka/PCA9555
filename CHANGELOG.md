@@ -9,15 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Clarified shadow prerequisites, verification register selection, proof of
-  applied writes, snapshot rejection behavior and the limits of Arduino
-  address diagnostics.
-- Unified author, copyright and contact metadata: THYMOS Solution s.r.o., Jan Havelka, info@thymos.cz.
-- Clarified the published release status and corrected changelog comparisons
-  to use the latest published release as their baseline.
+- Updated the integration examples to check binding and admission, poll once
+  per cycle and distinguish shadow validity from verification evidence.
+  Documented partial snapshots, Arduino address diagnostics and startup bus activity.
+- Condensed the chip references and clarified which hardware checks remain open.
+- Simplified driver transfer tracking, shadow updates and CLI diagnostics.
+  The public API and transaction bounds are unchanged.
+- The Windows package check uses the repository's PlatformIO wrapper.
+- Unified author, copyright and contact metadata for THYMOS Solution s.r.o.,
+  Jan Havelka and info@thymos.cz. Corrected the release comparison links.
 
 ### Fixed
 
+- Restored `dir port` in both example CLIs. It now reaches the same
+  confirmation and port handler as `dport` instead of the pin parser.
+- Corrected minimum, typical and maximum values for electrical characteristics
+  and power-on reset timing against TI SCPS131J §6.5 and Table 10-1.
 - Run configured fixture recovery after completed benchmark warmups, including
   failed commands. Stop dispatch when completion or recovery is uncertain,
   preserve both outcomes and skip any subsequent soak on benchmark anomalies.
@@ -30,47 +37,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   time and commit to project sources only. Without the `post:` entry it warns
   and keeps the old global defines.
 
+### Removed
+
+- Retired the completed audit prompt and superseded reports to Git history.
+  Removed unused example helpers, test stubs and HIL verdict handling.
+
 ## [3.0.3] - 2026-09-09
 
 ### Fixed
 
 - Internal single-pair shadow and observation helpers reject combined masks
   and unknown pair bits before changing validity or reconciliation evidence.
-- A successful interrupt-errata pointer park no longer counts as a tracked
-  health success. Previously an input read that failed and was followed by a
-  successful park left the driver reporting `READY` with zero consecutive
-  failures, hiding every `readInputs()` failure from a caller's health policy. A
-  failed park still records a failure. `totalSuccess` therefore no longer counts
-  park transfers.
+- A successful interrupt-errata pointer park no longer increments
+  `totalSuccess` or clears a preceding input-read failure. A failed park
+  still records a failure.
 - Re-establishing a protocol-shadow pair now clears that pair's stale
-  `ObservedState::mismatchPairs` bit, so a snapshot can no longer report the same
-  pair as both shadow-valid and mismatched.
+  mismatch bit in `lastObservedState()`. A retained operation result still
+  records differences from the caller's expected image.
 - Native ESP-IDF startup, `probe`, and `scan` now use `i2c_master_probe()` for
-  exact address presence. Phase-ambiguous data transactions remain conservative
+  an address-only check. Phase-ambiguous data transactions remain conservative
   `BUS_ERROR` or `IO_ERROR` results instead of being misreported as address NACKs.
 - The native ESP-IDF `rregs` command labelled the second byte of an odd-start
   pair read with the next register instead of the pair partner the chip actually
   returns.
 - Example restore helpers restore saved directions only after the saved output
-  latches are established; a failed latch restore instead forces all pins to
-  inputs, and a failed saved-direction restore gets one all-input fallback.
+  latches are established. A failed latch or saved-direction restore triggers
+  an attempt to set all pins to inputs.
   Arduino self-test and both examples' mutating diagnostics now run bounded
   phase-aware cleanup after ambiguous setup failures. Failed initial latch-
   setup writes do not retry a byte-identical saved latch or rewrite untouched
   polarity/direction; cleanup expands only as setup phases complete, avoiding
   wrong-latch output enable and early exits that could leave the fixture driven.
 - The native ESP-IDF `pins` command builds its summary from four complete pair
-  reads instead of sixteen per-pin queries, cutting roughly 80 transfers to 5 and
-  clearing the interrupt once instead of sixteen times.
+  reads, including one input read, and one pointer park on success.
 - Pair-read transport failures now invalidate that pair's observation only
   after an actual callback fails. Bus-silent rejections such as `BUSY` preserve
   the last valid observation, and synchronous and cooperative input reads use
   the same rule.
 - Driver-wide uncertainty evidence is now mirrored consistently into every
   `ObservedState`, including partial snapshots and `SettingsSnapshot`.
-- `probe()` now uses a single raw command-byte write, so Arduino transports can
-  observe an address NACK instead of staging an uncompleted repeated-start
-  write. Probe remains health-neutral and does not modify a register.
+- `probe()` now completes one raw command-byte write. It maps a proven address
+  NACK to `DEVICE_NOT_FOUND`. Arduino Wire can still return a generic bus error
+  for an absent device. Probing changes the pointer and leaves registers and
+  health counters unchanged.
 - Arduino write-read result 3 is now treated as a command phase that may have
   reached the device, ensuring the mandatory input-read pointer cleanup is not
   skipped.
@@ -97,13 +106,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the minimum-time callback-count bound.
 - Example pin labels now use the public `portOf()` and `bitOf()` helpers
   directly; the redundant local wrappers were removed.
-- Documentation: the README synchronous example now shows a cold start that
-  actually works (the previous one returned `SHADOW_INVALID` on its first call);
-  the error table lists `CONFIG_REG_MISMATCH` and `UNSUPPORTED`;
-  `docs/register_reference.md` is the single owner of register, auto-increment,
-  interrupt and errata facts, with `docs/chip_notes.md` reduced to board and
-  electrical guidance; `docs/hardware_validation.md` carries an evidence table
-  instead of pointing at a dated per-run report.
+- The README cold-start example initializes the shadow before cached updates.
+  The error table includes `CONFIG_REG_MISMATCH` and `UNSUPPORTED`. Register
+  and errata guidance, board notes and hardware evidence now have separate guides.
 - Public contracts now describe retained-result discovery after detach,
   whole-operation apply evidence, global uncertainty semantics, cached-update
   reassertion, and the command-write probe behavior. The hardware evidence row
@@ -262,16 +267,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the documentation index.
 - Updated contribution and release guidance so Doxygen must complete without
   warnings and generated HTML remains an ignored local artifact.
-- Removed the superseded v2 refactor plan from the live TunnelMonitor
-  suitability record, clarified that the retained June HIL summary is
-  historical v2 evidence, and changed generic board-review checkboxes so they
-  are not mistaken for unfinished library work.
-- Reduced live planning documentation to current hardware-validation and
-  external-integration work; completed v3 release and audit evidence remains in
-  Git history.
+- Separated historical v2 evidence and completed work from outstanding
+  hardware-validation and integration checks.
 - Condensed HIL output to reviewed Markdown and machine-readable JSON summaries
   instead of aggregate and per-command CLI transcripts.
-- Moved the AI-coder datasheet extraction under `docs/` and normalized
+- Moved the datasheet extraction under `docs/` and normalized
   `CODEOWNERS` under `.github/`.
 
 ### Removed
@@ -291,8 +291,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Use `uncertainPairs()` for ambiguous write effects and `shadowValidPairs()`
   for the separate read-modify-write validity fence.
 - The historical v2 HIL report and completed TunnelMonitor audit after retaining
-  the still-actionable serial-channel constraint in the hardware guide. The
-  comprehensive datasheet extraction remains as intentional AI-coder context.
+  serial-channel constraint in the hardware guide.
 
 ## [2.0.0] - 2026-06-25
 
@@ -399,7 +398,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Example helper layout under `examples/common/`, including `CliShell.h`, `HealthView.h`, `HealthDiag.h`, and `TransportAdapter.h`.
 - Register reference documentation in [docs/register_reference.md](docs/register_reference.md).
 - Repository validation scripts: `tools/check_cli_contract.py` and `tools/check_core_timing_guard.py`.
-- Auto-generated [include/PCA9555/Version.h](include/PCA9555/Version.h) from `library.json`.
+- Auto-generated `include/PCA9555/Version.h` from `library.json`.
 - Native Unity tests covering lifecycle validation, health tracking, transport error mapping, direct register helpers, recovery behavior, and bit-manipulation APIs.
 
 ### Changed

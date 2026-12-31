@@ -1138,7 +1138,7 @@ Status PCA9555::configureInputBits(PinMask mask) {
   if (!clean.ok()) return clean;
   if (mask == 0U) return Status::Ok();
   const uint16_t directions = static_cast<uint16_t>(_shadow.directions | mask);
-  return _writePair(cmd::REG_CONFIG_PORT_0, directions);
+  return setConfiguration(PortData::fromCombined(directions));
 }
 
 Status PCA9555::configureOutputBits(PinMask mask) {

@@ -167,9 +167,9 @@ only the output latch pair.
 | --- | --- |
 | `writePin()`, `togglePin()`, `preloadOutput()` and partial `preloadOutputs()` | Outputs |
 | `setOutputBits()`, `clearOutputBits()`, `toggleOutputBits()` | Outputs |
-| `configureInputBits()` | Directions |
+| `configureInputBits()` | Directions, plus outputs if any pin remains an output |
 | `configureOutputs()`, `configureOutputBits()` | Outputs and directions |
-| `setDirection()`, `setPinDirection()` | Directions to select input mode, outputs and directions to select output mode |
+| `setDirection()`, `setPinDirection()` | Directions, plus outputs if any pin will be an output |
 | `setConfiguration()`, `setPortConfiguration()` | Outputs if any requested pin is an output, none for all inputs |
 | `setPinPolarity()`, `setInvertBits()`, `clearInvertBits()` | Polarity |
 
@@ -343,9 +343,10 @@ Set `Config::nowMs` for health and synchronous observation timestamps.
 Without that hook they are zero. Cooperative observations use the timestamp
 passed to `pollOperation()`. Use the same time base for both.
 
-Nonzero cached updates reassert the whole register pair even when the value
-already matches the shadow. Health counters never suppress a requested
-transfer.
+Pin and nonzero mask updates reassert each required register pair even
+when unchanged. When updating directions, these helpers write both latches
+first if any pin will be an output. Each transfer counts separately
+in the health counters. These counters never suppress a requested transfer.
 
 The class is non-copyable, non-movable, single-threaded, non-reentrant, and not
 ISR-safe. Keep it in stable storage and serialize every call through one owner.

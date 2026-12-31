@@ -21,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- After an unnoticed expander reset, selecting an input could drive another
+  output high. If any pin remains an output, `configureInputBits()`,
+  `setDirection()` and `setPinDirection()` now write both latches first.
+  They write the directions in a second transfer. If a call returns
+  `STATE_UNCERTAIN` or `SHADOW_INVALID` for the output shadow, rewrite both latches
+  with `writeOutputs()` or select all inputs with
+  `setConfiguration(PortData::fromCombined(0xFFFF))`.
 - Restored `dir port` in both example CLIs. It now reaches the same
   confirmation and port handler as `dport` instead of the pin parser.
 - Corrected minimum, typical and maximum values for electrical characteristics

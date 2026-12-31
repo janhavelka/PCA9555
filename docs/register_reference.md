@@ -49,11 +49,19 @@ keep command bytes inside that range.
 Configuration bit `1` is input and `0` is push-pull output, so clearing a
 Configuration bit connects the pin to whatever the Output latch already holds.
 Write the intended Output latch value **before** clearing the matching
-Configuration bit, or the pin briefly drives the stale latch value. The library
+Configuration bit, or the pin can drive a stale latch value. The library
 enforces this in `configureOutputs()`, `configureOutputBits()`,
-`setDirection()`, `setPinDirection()`, `setConfiguration()`, `setPortConfiguration()`
-and the apply operation started by `startApplyImage()`. Preloading a pin
-that is already an output can change its level immediately.
+`configureInputBits()`, `setDirection()`, `setPinDirection()`, `setConfiguration()`,
+`setPortConfiguration()` and the apply operation started by `startApplyImage()`.
+Preloading a pin that is already an output can change its level immediately.
+
+With a nonzero mask, `configureInputBits()` rewrites the directions of all
+16 pins. This also applies when `setDirection()` or `setPinDirection()`
+selects just one input. After an unnoticed expander reset, this write can
+enable the other outputs again with their latches reset high
+(§§8.3.1–8.3.2, Tables 8-5 and 8-7).
+If any pin remains an output, the driver writes both cached latches first.
+If all pins will be inputs, it writes only the direction pair.
 
 ## Direct Access Rules
 

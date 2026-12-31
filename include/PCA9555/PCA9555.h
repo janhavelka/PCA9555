@@ -374,16 +374,25 @@ class PCA9555 {
   /// Preload selected latch values, then enable those pins as outputs.
   /// A zero mask needs no shadow and is bus-silent after normal guards.
   Status configureOutputs(PinMask outputMask, PinMask outputValues);
-  /// Configure selected pins as inputs using a valid direction shadow.
+  /// Configure selected pins as inputs in at most two transfers.
   /// A zero mask needs no shadow and is bus-silent after normal guards.
-  /// A nonzero mask reasserts the complete pair even when all bits already match.
+  /// A nonzero mask rewrites both direction bytes even if they already match.
+  /// An all-input result needs only a valid direction shadow.
+  /// If any pin remains an output, a valid output shadow is also required.
+  /// In that case the driver writes both latches before the directions.
   Status configureInputBits(PinMask mask);
   /// Enable selected pins as outputs after safely preloading known latches.
   /// A zero mask needs no shadow and is bus-silent after normal guards.
   Status configureOutputBits(PinMask mask);
-  /// Change one pin direction with latch-before-output-enable ordering.
+  /// Change one pin's direction in at most two transfers.
+  /// An all-input result needs only a valid direction shadow.
+  /// If any pin will be an output, a valid output shadow is also required.
+  /// In that case the driver writes both latches before the directions.
   Status setDirection(Pin pin, Direction direction);
-  /// Boolean compatibility overload; true means input.
+  /// Change one pin's direction in at most two transfers. True selects input.
+  /// An all-input result needs only a valid direction shadow.
+  /// If any pin will be an output, a valid output shadow is also required.
+  /// In that case the driver writes both latches before the directions.
   Status setPinDirection(Pin pin, bool input);
   /// Read one pin direction into the typed result.
   Status getPinDirection(Pin pin, Direction& direction);

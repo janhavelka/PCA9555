@@ -1,34 +1,29 @@
-/**
- * @file BoardConfig.h
- * @brief Example board configuration for ESP32-S2 / ESP32-S3 reference hardware.
- *
- * Adjust the pins and bus settings here to match your board. The driver
- * receives transport callbacks through Config.
- */
-
+// Pins and safe state of the examples, for Arduino and ESP-IDF. Change them for your board.
 #pragma once
 
 #include <stdint.h>
 
-#include "examples/common/I2cTransport.h"
+// The chip that the examples use, chosen by its pins A2, A1, A0: 0x20 is all GND, 0x27 all VCC. Also as build define.
+#ifndef PCA9555_I2C_ADDRESS
+#define PCA9555_I2C_ADDRESS 0x20
+#endif
+
+// What the command "safe" writes: latches (1 is high) and directions (1 is input), bit 0 is P00 and bit 15 is P17.
+// The default is the state after power on. A load that needs a driven level to be off needs other values here.
+#ifndef PCA9555_SAFE_OUTPUTS
+#define PCA9555_SAFE_OUTPUTS 0xFFFF
+#endif
+#ifndef PCA9555_SAFE_DIRECTIONS
+#define PCA9555_SAFE_DIRECTIONS 0xFFFF
+#endif
 
 namespace board {
 
-/// @brief I2C SDA pin (data line). Example default for ESP32-S2/S3.
-static constexpr int I2C_SDA = 8;
-
-/// @brief I2C SCL pin (clock line). Example default for ESP32-S2/S3.
-static constexpr int I2C_SCL = 9;
-
-/// @brief I2C clock frequency in Hz.
-static constexpr uint32_t I2C_FREQ_HZ = 400000;
-
-/// @brief I2C timeout in milliseconds for example transactions.
-static constexpr uint16_t I2C_TIMEOUT_MS = 50;
-
-/// @brief Initialize I2C for examples using the default config.
-inline bool initI2c() {
-  return transport::initWire(I2C_SDA, I2C_SCL, I2C_FREQ_HZ, I2C_TIMEOUT_MS);
-}
+constexpr int I2C_SDA = 8;
+constexpr int I2C_SCL = 9;
+constexpr uint8_t I2C_ADDRESS = PCA9555_I2C_ADDRESS;
+static_assert(PCA9555_I2C_ADDRESS >= 0x20 && PCA9555_I2C_ADDRESS <= 0x27, "A PCA9555 has an address from 0x20 to 0x27");
+constexpr uint16_t SAFE_OUTPUTS = PCA9555_SAFE_OUTPUTS;
+constexpr uint16_t SAFE_DIRECTIONS = PCA9555_SAFE_DIRECTIONS;
 
 }  // namespace board

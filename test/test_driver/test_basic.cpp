@@ -3,11 +3,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 
 #include <unity.h>
 
 #include "PCA9555/PCA9555.h"
-#include "common/I2cTransport.h"
 
 namespace PCA9555 {
 
@@ -2856,80 +2856,6 @@ void test_detach_refuses_to_abandon_required_pointer_cleanup() {
   TEST_ASSERT_TRUE(device.detach().ok());
 }
 
-void test_wire_read_adapter_reports_command_phase_evidence() {
-  TwoWire wire;
-  const uint8_t command = cmd::REG_INPUT_PORT_0;
-  uint8_t data[2] = {0U, 0U};
-
-  wire._setEndTransmissionResult(2U);  // Address NACK.
-  TransportResult result = transport::wireWriteRead(
-      cmd::BASE_ADDRESS, &command, 1U, data, 2U, 10U, &wire);
-  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(WriteEffect::NOT_ATTEMPTED),
-                          static_cast<uint8_t>(result.writeEffect));
-  TEST_ASSERT_EQUAL_UINT32(0U, result.completedTxBytes);
-
-  wire._setEndTransmissionResult(3U);  // Command-byte NACK.
-  result = transport::wireWriteRead(
-      cmd::BASE_ADDRESS, &command, 1U, data, 2U, 10U, &wire);
-  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(WriteEffect::MAY_HAVE_COMMITTED),
-                          static_cast<uint8_t>(result.writeEffect));
-
-  wire._setEndTransmissionResult(4U);  // Ambiguous bus error.
-  result = transport::wireWriteRead(
-      cmd::BASE_ADDRESS, &command, 1U, data, 2U, 10U, &wire);
-  TEST_ASSERT_EQUAL_UINT8(
-      static_cast<uint8_t>(WriteEffect::MAY_HAVE_COMMITTED),
-      static_cast<uint8_t>(result.writeEffect));
-
-  wire._clearEndTransmissionResult();
-  wire._setRequestFromResult(0U);  // Combined transfer failed without read evidence.
-  result = transport::wireWriteRead(
-      cmd::BASE_ADDRESS, &command, 1U, data, 2U, 10U, &wire);
-  TEST_ASSERT_EQUAL_UINT8(
-      static_cast<uint8_t>(WriteEffect::MAY_HAVE_COMMITTED),
-      static_cast<uint8_t>(result.writeEffect));
-  TEST_ASSERT_EQUAL_UINT32(0U, result.completedTxBytes);
-  TEST_ASSERT_EQUAL_UINT32(0U, result.completedRxBytes);
-
-  wire._setRequestFromResult(1U);  // Accepted command, short receive.
-  result = transport::wireWriteRead(
-      cmd::BASE_ADDRESS, &command, 1U, data, 2U, 10U, &wire);
-  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(WriteEffect::COMMITTED),
-                          static_cast<uint8_t>(result.writeEffect));
-  TEST_ASSERT_EQUAL_UINT32(1U, result.completedTxBytes);
-  TEST_ASSERT_EQUAL_UINT32(1U, result.completedRxBytes);
-}
-
-void test_wire_adapter_probe_reports_address_nack_and_stays_health_neutral() {
-  TwoWire wire;
-  PCA9555::PCA9555 device;
-  Config config;
-  config.i2cWrite = transport::wireWrite;
-  config.i2cWriteRead = transport::wireWriteRead;
-  config.i2cUser = &wire;
-  config.i2cTimeoutMs = 10U;
-  TEST_ASSERT_TRUE(device.bind(config).ok());
-
-  wire._setEndTransmissionResult(2U);
-  TEST_ASSERT_TRUE(device.probe().is(Err::DEVICE_NOT_FOUND));
-  TEST_ASSERT_EQUAL_UINT32(0U, device.totalSuccess());
-  TEST_ASSERT_EQUAL_UINT32(0U, device.totalFailures());
-  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(DriverState::READY),
-                          static_cast<uint8_t>(device.state()));
-
-  wire._setEndTransmissionResult(4U);
-  TEST_ASSERT_TRUE(device.probe().is(Err::I2C_BUS));
-  TEST_ASSERT_EQUAL_UINT32(0U, device.totalSuccess());
-  TEST_ASSERT_EQUAL_UINT32(0U, device.totalFailures());
-}
-
-void test_wire_init_reports_begin_failure() {
-  Wire._setBeginResult(false);
-  TEST_ASSERT_FALSE(transport::initWire(8, 9, 400000U, 50U));
-  Wire._setBeginResult(true);
-  TEST_ASSERT_TRUE(transport::initWire(8, 9, 400000U, 50U));
-}
-
 // Times from DriverBench rules/driver/v1/vectors.json, group deadline.
 void test_time_limit_counts_from_start_up_to_49_days() {
   struct Poll { uint32_t nowMs; bool expired; };
@@ -3758,8 +3684,6 @@ void test_command_table_matches_the_data_sheet() {
   }
 }
 
-void test_cli_port_direction_aliases_require_confirmation();
-void test_cli_stress_admission();
 
 int main() {
   UNITY_BEGIN();
@@ -3844,9 +3768,6 @@ int main() {
   RUN_TEST(test_detach_is_passive_repeatable_and_retains_active_cancellation_result);
   RUN_TEST(test_rebind_is_rejected_while_operation_or_result_is_pending);
   RUN_TEST(test_detach_refuses_to_abandon_required_pointer_cleanup);
-  RUN_TEST(test_wire_read_adapter_reports_command_phase_evidence);
-  RUN_TEST(test_wire_adapter_probe_reports_address_nack_and_stays_health_neutral);
-  RUN_TEST(test_wire_init_reports_begin_failure);
   RUN_TEST(test_time_limit_counts_from_start_up_to_49_days);
   RUN_TEST(test_older_poll_time_gives_no_longer_transfer_timeout);
   RUN_TEST(test_late_poll_runs_only_the_owed_pointer_park);
@@ -3867,8 +3788,6 @@ int main() {
   RUN_TEST(test_input_sequence_is_one_read_and_one_pointer_park);
   RUN_TEST(test_selected_register_is_read_without_a_command_byte);
   RUN_TEST(test_command_table_matches_the_data_sheet);
-  RUN_TEST(test_cli_port_direction_aliases_require_confirmation);
-  RUN_TEST(test_cli_stress_admission);
 
   return UNITY_END();
 }

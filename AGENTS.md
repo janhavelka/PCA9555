@@ -81,13 +81,15 @@ include/PCA9555/         - Public API headers only (Doxygen)
   Version.h              - Auto-generated (do not edit)
 src/PCA9555.cpp          - The whole implementation
 examples/
-  01_basic_bringup_cli/  - Arduino bring-up and HIL CLI
-  espidf_basic/          - Native ESP-IDF bring-up CLI
-  common/                - Example-only helpers (Log.h, BuildConfig.h,
-                           BoardConfig.h, CliShell.h, CliStyle.h,
-                           I2cTransport.h, I2cScanner.h, HealthDiag.h)
-test/                    - Native Unity tests plus Arduino/Wire stubs
+  01_basic_bringup_cli/  - Diagnostic console on Arduino, only the main file
+  espidf_basic/          - Diagnostic console on ESP-IDF, only the main file
+  common/                - Console and bus adapter for both frameworks
+  common/testkit/        - Copy of the shared console and bus, never edit it here
+test/test_driver/        - Native Unity tests of the driver
+test/test_console/       - The shipped console with a model of the chip
+test/testkit/            - Copy of the shared test helper, never edit it here
 tools/                   - Contract checkers, package check, HIL runner
+tools/testkit/           - Copy of the shared test runner, never edit it here
 scripts/                 - generate_version.py, pio.cmd (Windows wrapper)
 docs/                    - Durable public documentation (see docs/README.md)
 .github/workflows/ci.yml - Build, native test, contract and package gates
@@ -100,6 +102,10 @@ Rules:
 - No board-specific pins/bus in library code; only in `Config`.
 - Public headers only in `include/PCA9555/`.
 - Examples demonstrate usage and may use `examples/common/BoardConfig.h`.
+- The console is one source for both frameworks. Commands belong into
+  `examples/common/Pca9555Console.cpp`, one table row and one short function each.
+- Only the shared bus and port in `examples/common/testkit/` touch `Wire`,
+  `driver/i2c_master.h` and the serial port.
 - Every fact about the chip has exactly one owning document; see `docs/README.md`.
 - Keep the layout boring and predictable.
 
@@ -159,9 +165,8 @@ Rules:
 
 - Core/public headers and `src/` MUST NOT require Arduino or ESP-IDF framework headers.
 - Arduino examples may use Arduino APIs.
-- ESP-IDF examples MUST be native IDF applications using `app_main`, `driver/i2c_master.h`, `esp_timer`, `vTaskDelay`, and fixed C buffers or native console APIs.
-- ESP-IDF examples MUST NOT include Arduino CLI sources or use Arduino compatibility facades such as `ArduinoCompat`, `IdfArduinoCompat`, `Arduino.h`, `Wire.h`, `String`, `Serial`, or `TwoWire`.
-- Maintain CLI command parity through repo-local command contracts/checkers, not by sharing Arduino implementation source.
+- ESP-IDF examples MUST be native IDF applications using `app_main`.
+- ESP-IDF examples and the sources shared by both frameworks MUST NOT use Arduino code or compatibility facades such as `ArduinoCompat`, `IdfArduinoCompat`, `Arduino.h`, `Wire.h`, `String`, `Serial`, or `TwoWire`.
 
 ---
 

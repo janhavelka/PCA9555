@@ -21,6 +21,7 @@ python tools/check_idf_example_contract.py
 python tools/check_hil_contract.py
 python tools/test_run_i2c_hil_parser.py
 python -m platformio test -e native
+python tools/testkit/check_copy.py
 python -m platformio run -e esp32s2dev
 python -m platformio run -e esp32s3dev
 python tools/check_package.py
@@ -34,6 +35,13 @@ to select the VS Code-managed PlatformIO installation.
 CI additionally builds `examples/espidf_basic` for `esp32s2` and `esp32s3` with
 ESP-IDF 5.5.5 and 6.1. Build it locally with `idf.py set-target <target> build` from that
 directory when you change the native example or the component metadata.
+
+The files in `examples/common/testkit/`, `test/testkit/` and `tools/testkit/` are
+copies from DriverBench. Never edit them here. `check_copy.py` finds a change.
+
+A new or changed console command needs a line in `test/test_console/session.txt`.
+`python -m platformio test -e native -f test_console -a --write` writes the answers
+there and the command list in `README.md`. Read the difference before you commit it.
 
 `doxygen Doxyfile` is strict: undocumented public symbols and documentation
 errors fail the command. Generated output under `docs/doxygen/` is local and

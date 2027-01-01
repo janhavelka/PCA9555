@@ -19,9 +19,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The header lists all calls that write. The README lists the chip functions with
   their calls. `tools/check_driver_tables.py` compares both with the code, and the
   constants with literal values from the data sheet.
+- Console commands `release` and `safe`, which work in every state and never ask.
+  `release` makes all pins inputs. `safe` writes the latches and directions of
+  `PCA9555_SAFE_OUTPUTS` and `PCA9555_SAFE_DIRECTIONS`.
+- Console commands `apply`, `verify`, `config`, `last`, `init`, `unbind`, `addr`,
+  `por`, `invalidate`, `park`, `int clear`, `read fast`, `out fast`, `out mask`,
+  `drive`, `reg select`, `reg next`, `busrecover`, `result`, `cancel`, `color` and
+  the `op` commands. Together they use every public call of the driver.
+- Build define `PCA9555_I2C_ADDRESS` for the start address of the examples.
+- [Guide for the examples](https://github.com/janhavelka/PCA9555/blob/main/examples/README.md).
 
 ### Changed
 
+- Both examples are the same console now, built from the shared parts of
+  DriverBench in `examples/common/testkit/`. Each command has a class, one end line
+  with code, detail and effect, and a form for programs. `help` lists the classes.
+- The start of the examples frees the bus, reads the settings of the chip and
+  writes nothing. It no longer scans the bus. The bus runs at 380 kHz instead of
+  400 kHz, because 400 kHz makes the low time of SCL too short for Fast mode.
+- A console command that writes compares all settings before and after it. If the
+  chip has restarted alone, it says `VERIFY_MISMATCH` and writes nothing.
+- `walk`, `sweep` and `selftest` put the settings back in an order in which no pin
+  drives a level that nobody wants. Before, the old latches were written while all
+  pins still were outputs. They need the time as a number, `walk 200 confirm`.
+- Words of the console that are gone, and what stands for them:
+
+  | Old | New |
+  | --- | --- |
+  | `inputs`, `read inputs`, `rin`, `read input port`, `rpin` | `read`, `read port`, `read pin` |
+  | `outputs`, `read outputs`, `read output port`, `rout`, `read outpin` | `out`, `out port`, `out pin` |
+  | `config` (directions only), `read config`, `read config port`, `rdir`, `read dirpin` | `dir`, `dir port`, `dir pin`. `config` shows all settings |
+  | `polarity`, `read polarity`, `read polarity port`, `rpol`, `read polpin` | `pol`, `pol port`, `pol pin` |
+  | `pininfo`, `dump` | `pins`, `config` |
+  | `settings`, and `cfg` for the driver | `status`, `health`, `addr`. `cfg` is `config` |
+  | `wpin`, `write pin`, `wport`, `write port` | `out pin`, `out port` |
+  | `toggle`, `togglebits`, `tb` | `out toggle`, with a mask instead of a pin |
+  | `setbits`, `sb`, `clearbits`, `cb` | `out set`, `out clear` |
+  | `dir <pin>`, `dport`, `dirin`, `dirout` | `dir pin`, `dir port`, `dir in`, `dir out` |
+  | `pol <pin>`, `polarity pin`, `wpol`, `polarity port` | `pol pin`, `pol port` |
+  | `invertset`, `invertclr` | `pol set`, `pol clear` |
+  | `rreg`, `read reg`, `rregs`, `read regs` | `reg` |
+  | `wregs`, `write reg`, `write regs` | `wreg` |
+  | `pattern`, `pat` | `drive 0xffff <values>` |
+  | `recover` | `release`, `safe` or `apply`, so nothing brings old outputs back by itself |
+  | `stress_mix` | `selftest`, and the hardware test plan |
+  | `verbose`, `?` | No longer needed, `help` |
+
+  A level is `low` or `high` instead of 0 or 1. Polarity commands no longer need
+  `confirm`, because they change no pin. `stress` needs a number, takes up to
+  100000 and also compares the settings.
 - ESP-IDF 5.5.5 is the oldest supported version now. CI builds the example with
   5.5.5 and 6.1. Older versions can wait without a limit for a free bus after a
   NACK, so a transport callback could hang. Projects on ESP-IDF 5.4 to 5.5.4 stay
@@ -54,8 +100,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   They write the directions in a second transfer. If a call returns
   `STATE_UNCERTAIN` or `SHADOW_INVALID`, apply a complete image or select all
   inputs with `setConfiguration(PortData::fromCombined(0xFFFF))`.
-- Restored `dir port` in both example CLIs. It now reaches the same
-  confirmation and port handler as `dport` instead of the pin parser.
 - Corrected minimum, typical and maximum values for electrical characteristics
   and power-on reset timing against TI SCPS131J §6.5 and Table 10-1.
 - Run configured fixture recovery after completed benchmark warmups, including
@@ -63,8 +107,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   preserve both outcomes and skip any subsequent soak on benchmark anomalies.
   Require output opt-in for destructive recovery in custom plans. Reject
   embedded CLI line controls and avoid automatic writes after previews.
-- Limit Arduino `stress_mix` to 1 through 10,000 cycles, matching ESP-IDF.
-  The HIL fault guard now recognizes the current Arduino `stress 0` warning.
 - Stop recompiling the Arduino framework on every PlatformIO build.
   `generate_version.py` now also runs as a `post:` script and adds the build
   time and commit to project sources only. Without the `post:` entry it warns
@@ -72,6 +114,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The two old consoles with their helpers `I2cTransport.h`, `I2cScanner.h`,
+  `HealthDiag.h`, `CliShell.h`, `CliStyle.h`, `BuildConfig.h` and `Log.h` in
+  `examples/common/`.
 - Retired the completed audit prompt and superseded reports to Git history.
   Removed unused example helpers, test stubs and HIL verdict handling.
 

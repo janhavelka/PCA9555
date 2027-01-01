@@ -7,6 +7,7 @@
 3. Every chip function of the data sheet has its README row, and each row names
    existing calls or says why there is none.
 4. Every declared public call has a definition.
+5. The console uses every public call.
 
 The check then breaks its own input in memory. Each fault must be found.
 """
@@ -18,7 +19,8 @@ import re
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 HEADER = "include/PCA9555/PCA9555.h"
-TEST = "test/test_basic.cpp"
+TEST = "test/test_driver/test_basic.cpp"
+CONSOLE = "examples/common/Pca9555Console.cpp"
 CONSTANT_RE = re.compile(r"^static constexpr uint(?:8|16)_t (\w+)\s*=", re.MULTILINE)
 ROW_RE = re.compile(r'^\s*CONSTANT\((\w+), (?:0x[0-9A-F]+|\d+)U, "[^"]+"\)', re.MULTILINE)
 BODY_RE = re.compile(
@@ -53,6 +55,21 @@ CHIP_FUNCTIONS = {
     "§8.5.2.4 Register pairs": "writeRegisters",
     "§8.5.2.4.1 Many data bytes in one write": "writeOutputSequence",
     "§8.5.2.4.2 Many data bytes in one read": "readInputSequenceBlocking",
+}
+
+# Calls that the console reaches under another name, or whose value it has from another call.
+SAME_CALLS = {
+    "begin": "bind",
+    "consecutiveFailures": "getSettings",
+    "driverState": "getSettings",
+    "end": "detach",
+    "isInitialized": "isBound",
+    "lastError": "getSettings",
+    "lastErrorMs": "getSettings",
+    "lastOkMs": "getSettings",
+    "shadowValidPairs": "getSettings",
+    "state": "getSettings",
+    "uncertainPairs": "getSettings",
 }
 
 texts: dict[str, str] = {}
@@ -164,14 +181,23 @@ def check_definitions(header_code: str) -> int:
     return sum(declared.values())
 
 
+def check_console(public: set[str]) -> int:
+    used = set(re.findall(r"(?:\bchip\(\)|\bd|\bother)\.(\w+)\(|PCA9555::(\w+)\)", without_comments(read(CONSOLE))))
+    names = {name for pair in used for name in pair if name} & public
+    compare("public calls in the console", public, names | {
+        name for name, same in SAME_CALLS.items() if same in names})
+    return len(public)
+
+
 def check_all() -> str:
     public, header_code = public_calls()
     constants = check_constants()
     writers = check_writers(public, header_code)
     functions = check_chip_functions(public)
     definitions = check_definitions(header_code)
+    calls = check_console(public)
     return (f"{constants} constants, {writers} writing calls, {functions} chip functions, "
-            f"{definitions} definitions")
+            f"{definitions} definitions, {calls} calls in the console")
 
 
 def must_find(path: str, old: str, new: str, message: str) -> None:
@@ -224,6 +250,7 @@ def main() -> int:
                   "definition: ['invalidateDeviceState']")
         must_find(source, r"^Status PCA9555::readPin\(Pin pin, bool", "Status PCA9555::other(Pin pin, bool",
                   "definition: ['readPin']")
+        must_find(CONSOLE, r"chip\(\)\.writeOutputSequence\(", "other(", "missing ['writeOutputSequence']")
     except CheckFailed as error:
         print(f"Driver table check FAILED: {error}")
         return 1

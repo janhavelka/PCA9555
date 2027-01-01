@@ -15,29 +15,28 @@ remain zero.
 
 ## Native example
 
-The [bring-up CLI](https://github.com/janhavelka/PCA9555/blob/main/examples/espidf_basic/README.md) uses `app_main()`,
-`driver/i2c_master.h`, `esp_timer_get_time()` and `vTaskDelay()`. It creates
-the bus before calling `bind()`. The startup check, `probe` and `scan` call
-`i2c_master_probe()` directly. They check address response only and do not
-update the driver's health counters. A timeout or bus error is distinct from
-an address NACK.
+The [example](https://github.com/janhavelka/PCA9555/blob/main/examples/espidf_basic/main/main.cpp) is the same
+diagnostic console as on Arduino, see the [examples guide](https://github.com/janhavelka/PCA9555/blob/main/examples/README.md).
+`app_main()` only starts the port, the bus and the console. Their sources lie in
+`examples/common/`, and nothing of them uses Arduino.
 
-The example adds a device handle on the first data transfer and reuses it
-for subsequent transfers to the same address. Each callback returns one
-terminal `TransportResult` without retrying. A setup failure before the
-transfer reports `NOT_ATTEMPTED`. A failed native transmit or combined
-write-read reports `MAY_HAVE_COMMITTED` because the error can leave the
-failed phase unknown. After an input read, this distinction tells the
-driver whether it owes [pointer parking](register_reference.md).
+The shared bus in `examples/common/testkit/` uses `driver/i2c_master.h` with the
+synchronous calls. `Pca9555Bus.h` turns its result into one `TransportResult`:
+`NOT_ATTEMPTED` if the transfer was refused before the bus was touched or a probe
+got no acknowledge, `MAY_HAVE_COMMITTED` after every other error. ESP-IDF uses the
+same error for a missing acknowledge and for other causes, so a transfer with data
+proves no absence. After an input read this tells the driver whether it owes
+[pointer parking](register_reference.md).
+
+The commands `probe 0x20` and `scan` send only the address and do not update the
+health counters of the driver.
+
+`sdkconfig.defaults` raises the receive buffer of USB CDC and the stack of the main
+task. The console needs both.
 
 ## Static checks
 
-`python tools/check_idf_example_contract.py` checks component metadata,
-native API references, command names, confirmation text and selected safety
-guards. The two examples implement their own command parsers and output
-formats. For example, native `settings` and `health` print the same summary.
-The Arduino HIL runner expects Arduino-specific responses.
-
-The [hardware runbook](hardware_validation.md) tracks outstanding
-native console and hardware checks. Compilation and source checks alone
-cannot establish interactive behavior on either target.
+`python tools/check_idf_example_contract.py` checks the component metadata, the
+sources of the example and its settings. The native test `test_console` runs all
+commands with a model of the chip. Compilation and these checks alone cannot
+establish the behavior on a board, see the [hardware runbook](hardware_validation.md).

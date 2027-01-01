@@ -1,0 +1,522 @@
+[I] library=PCA9555 lib_version=3.0.3
+[I] commit=0123456789abcdef0123456789abcdef01234567 clean=yes
+[I] framework=pc fw_version=1 target=host board=a1b2c3 start_writes=none
+[I] init: OK (0), detail=0, effect=none
+> help
+=== PCA9555 CLI Help ===
+[console]
+  help [group|command]             - [cached] List commands or explain one
+  version                          - [cached] Library, commit, framework, board
+  status                           - [cached] Last known state of driver and job
+  result                           - [cached] End of the last command that was not cached
+  cancel                           - [cached] Stop the running job
+  color <on|off>                   - [cached] Colour of the text for people
+[inputs]
+  read                             - [clears] Read all pins. Like every read of pins it clears INT
+  read port <port:0..1>            - [clears] Read one port
+  read pin <pin:0..15>             - [clears] Read one pin, 0 is P00, 8 is P10, 15 is P17
+  read fast <count:1..32>          - [clears] Read all pins often in one transfer
+  pins                             - [clears] Direction, level, latch, polarity of each pin
+  int clear                        - [clears] Read all pins only to clear INT
+  park                             - [read] Send command byte 02h, so that other chips cannot clear INT
+[outputs]
+  out                              - [read] Read the latches, bit 0 is P00
+  out port <port:0..1>             - [read] Read the latches of one port
+  out pin <pin:0..15>              - [read] Read the latch of one pin
+  out <value:0..65535> confirm     - [load] Write all latches
+  out port <port:0..1> <value:0..255> confirm - [load] Write the latches of a port
+  out pin <pin:0..15> <low|high> confirm - [load] Write the latch of one pin
+  out set <mask:0..65535> confirm  - [load] These latches high
+  out clear <mask:0..65535> confirm - [load] These latches low
+  out toggle <mask:0..65535> confirm - [load] Change these latches
+  out mask <mask:0..65535> <values:0..65535> confirm - [load] Write only these latches
+  out fast <data:hex 2..64> confirm - [load] Port 0, port 1 and again in one transfer
+[directions]
+  release                          - [setting] All pins are inputs, works in every state
+  safe                             - [setting] Safe state of BoardConfig.h, works in every state
+  dir                              - [read] Read the directions, 1 is an input
+  dir port <port:0..1>             - [read] Read the directions of one port
+  dir pin <pin:0..15>              - [read] Read the direction of one pin
+  dir <value:0..65535> confirm     - [load] Write all latches, then all directions
+  dir port <port:0..1> <value:0..255> confirm - [load] The same for one port
+  dir pin <pin:0..15> <in|out> confirm - [load] Latches, then one pin
+  dir in <mask:0..65535> confirm   - [load] Latches, then these pins are inputs
+  dir out <mask:0..65535> confirm  - [load] Latches, then these pins are outputs
+  drive <mask:0..65535> <values:0..65535> confirm - [load] These pins are outputs at these levels
+  allhigh confirm                  - [load] All pins are outputs and high
+  alllow confirm                   - [load] All pins are outputs and low
+[polarity]
+  pol                              - [read] Read the polarity, 1 inverts what is read
+  pol port <port:0..1>             - [read] Read the polarity of one port
+  pol pin <pin:0..15>              - [read] Read the polarity of one pin
+  pol <value:0..65535>             - [setting] Write the polarity of all pins
+  pol port <port:0..1> <value:0..255> - [setting] Write the polarity of one port
+  pol pin <pin:0..15> <on|off>     - [setting] Invert one pin or not
+  pol set <mask:0..65535>          - [setting] Invert these pins too
+  pol clear <mask:0..65535>        - [setting] Do not invert these pins
+[chip]
+  init                             - [setting] Start the driver at the address of addr, it takes the chip as it is
+  config                           - [read] Read all settings from the chip
+  last                             - [cached] What the last reads have shown
+  apply <outputs:0..65535> <polarity:0..65535> <directions:0..65535> confirm - [load] Write all and compare
+  verify <outputs:0..65535> <polarity:0..65535> <directions:0..65535> - [read] Compare all settings
+  por                              - [read] Are all pins inputs as after power on?
+  invalidate                       - [setting] Tell the driver that the chip lost its settings
+  health                           - [cached] Counters and last error of the driver
+  unbind                           - [setting] Forget the chip, no transfer
+[registers]
+  reg <reg:0..7>                   - [clears] Read a register, 0 and 1 clear INT
+  reg <reg:0..7> <count:1..2>      - [clears] Read one or both registers of a pair
+  reg select <reg:0..7>            - [read] Send only this command byte
+  reg next <count:1..64>           - [clears] Read from the selected register, no command byte
+  wreg <reg:2..5> <value:0..255> confirm - [load] Write a latch or polarity register
+  wreg <reg:2..5> <value:0..255> <next:0..255> confirm - [load] Write both of a pair
+[bus]
+  scan                             - [read] Look for devices
+  probe                            - [read] Does the chip answer? It has no identity
+  probe <addr:0x08..0x77>          - [read] Does a device answer at this address?
+  addr                             - [cached] Selected address and the one in use
+  addr <addr:0x20..0x27>           - [cached] Select the address for init
+  busrecover confirm               - [bus] Free a stuck bus
+[operations]
+  op                               - [cached] State of the operation that op poll moves on
+  op apply <outputs:0..65535> <polarity:0..65535> <directions:0..65535> confirm - [load] Write all
+  op verify <outputs:0..65535> <polarity:0..65535> <directions:0..65535> - [read] Compare all
+  op read                          - [clears] Read all pins
+  op poll <transfers:0..255>       - [setting] Move it on by so many transfers
+  op timeout                       - [setting] End it as if its time was over
+[tests]
+  stress <count:1..100000>         - [clears] Read pins and settings, a changed setting is an error
+  walk <ms:0..1000> confirm        - [load] One high pin after the other, then as before
+  sweep <ms:0..1000> confirm       - [load] Pins go high one by one, then low
+  selftest confirm                 - [load] Latches, polarity, directions, levels
+[I] help: OK (0), detail=0, effect=none
+> version
+  library: PCA9555
+  lib_version: 3.0.3
+  commit: 0123456789abcdef0123456789abcdef01234567
+  clean: yes
+  framework: pc
+  fw_version: 1
+  target: host
+  board: a1b2c3
+  chip: PCA9555
+  start_writes: none
+[I] version: OK (0), detail=0, effect=none
+> ver
+  library: PCA9555
+  lib_version: 3.0.3
+  commit: 0123456789abcdef0123456789abcdef01234567
+  clean: yes
+  framework: pc
+  fw_version: 1
+  target: host
+  board: a1b2c3
+  chip: PCA9555
+  start_writes: none
+[I] version: OK (0), detail=0, effect=none
+> status
+  state: READY
+  settings the driver knows: all
+  after a failed write: none
+  job: none
+[I] status: OK (0), detail=0, effect=none
+> config
+  outputs: 0xffff
+  polarity: 0x0000
+  directions: 0xffff
+[I] config: OK (0), detail=0, effect=none
+> por
+  all_inputs: yes
+[I] por: OK (0), detail=0, effect=none
+> read
+  inputs: 0xffff
+[I] read: OK (0), detail=0, effect=none
+> read port 0
+  value: 0xff
+  port: 0
+[I] read port: OK (0), detail=0, effect=none
+> read pin 8
+  pin: P10
+  level: high
+[I] read pin: OK (0), detail=0, effect=none
+> read fast 3
+  1: 0xffff
+  2: 0xffff
+  3: 0xffff
+[I] read fast: OK (0), detail=0, effect=none
+> read 010
+[E] read: BAD_ARGUMENT (-), detail=1, effect=none, usage: read
+> read pin 16
+[E] read pin: BAD_ARGUMENT (-), detail=1, effect=none, usage: read pin <pin:0..15>
+> drive 0x010f 0x0105
+[W] would change: pins start to drive, which may switch what is connected to them
+[W] type: drive 0x010f 0x0105 confirm
+[E] drive: CONFIRM_MISSING (-), detail=0, effect=none, nothing was sent
+> drive 0x010f 0x0105 confirm
+[I] drive: OK (0), detail=0, effect=changed, verified=yes
+> allhigh
+[W] would change: pins start to drive, which may switch what is connected to them
+[W] type: allhigh confirm
+[E] allhigh: CONFIRM_MISSING (-), detail=0, effect=none, nothing was sent
+> no
+[E] no: UNKNOWN_COMMAND (-), detail=0, effect=none, type help
+> pins
+  P00 output, high, latch high
+  P01 output, low, latch low
+  P02 output, high, latch high
+  P03 output, low, latch low
+  P04 input, high, latch high
+  P05 input, high, latch high
+  P06 input, high, latch high
+  P07 input, high, latch high
+  P10 output, high, latch high
+  P11 input, high, latch high
+  P12 input, high, latch high
+  P13 input, high, latch high
+  P14 input, high, latch high
+  P15 input, high, latch high
+  P16 input, high, latch high
+  P17 input, high, latch high
+[I] pins: OK (0), detail=0, effect=none
+> out
+  outputs: 0xfff5
+[I] out: OK (0), detail=0, effect=none
+> out port 1
+  value: 0xff
+  port: 1
+[I] out port: OK (0), detail=0, effect=none
+> out pin 8
+  pin: P10
+  latch: high
+[I] out pin: OK (0), detail=0, effect=none
+> out 0x00ff confirm
+[I] out: OK (0), detail=0, effect=changed, verified=yes
+> out port 1 0x0f confirm
+[I] out port: OK (0), detail=0, effect=changed, verified=yes
+> out pin 8 low confirm
+[I] out pin: OK (0), detail=0, effect=changed, verified=yes
+> out set 0x0100 confirm
+[I] out set: OK (0), detail=0, effect=changed, verified=yes
+> out clear 0x0100 confirm
+[I] out clear: OK (0), detail=0, effect=changed, verified=yes
+> out toggle 0x0100 confirm
+[I] out toggle: OK (0), detail=0, effect=changed, verified=yes
+> out mask 0x0300 0x0100 confirm
+[I] out mask: OK (0), detail=0, effect=changed, verified=yes
+> out fast 00ffff0000ff confirm
+[I] out fast: OK (0), detail=0, effect=changed, verified=yes
+> out fast 00ffff confirm
+[E] out fast: INVALID_PARAM (5), detail=3, effect=none, Give two bytes for each step, port 0 and port 1
+> dir
+  directions: 0xfef0
+[I] dir: OK (0), detail=0, effect=none
+> dir port 1
+  value: 0xfe
+  port: 1
+[I] dir port: OK (0), detail=0, effect=none
+> dir pin 8
+  pin: P10
+  direction: out
+[I] dir pin: OK (0), detail=0, effect=none
+> dir 0xff00 confirm
+[I] dir: OK (0), detail=0, effect=changed, verified=yes
+> dir port 1 0xf0 confirm
+[I] dir port: OK (0), detail=0, effect=changed, verified=yes
+> dir pin 8 in confirm
+[I] dir pin: OK (0), detail=0, effect=changed, verified=yes
+> dir in 0x0100 confirm
+[I] dir in: OK (0), detail=0, effect=changed, verified=yes
+> dir out 0x0100 confirm
+[I] dir out: OK (0), detail=0, effect=changed, verified=yes
+> pol
+  polarity: 0x0000
+[I] pol: OK (0), detail=0, effect=none
+> pol 0x00ff
+[I] pol: OK (0), detail=0, effect=changed, verified=yes
+> pol port 1
+  value: 0x00
+  port: 1
+[I] pol port: OK (0), detail=0, effect=none
+> pol port 1 0x0f
+[I] pol port: OK (0), detail=0, effect=changed, verified=yes
+> pol pin 8
+  pin: P10
+  inverted: yes
+[I] pol pin: OK (0), detail=0, effect=none
+> pol pin 8 on
+[I] pol pin: OK (0), detail=0, effect=changed, verified=yes
+> pol set 0x0200
+[I] pol set: OK (0), detail=0, effect=changed, verified=yes
+> pol clear 0xffff
+[I] pol clear: OK (0), detail=0, effect=changed, verified=yes
+> int clear
+[I] int clear: OK (0), detail=0, effect=none
+> park
+[I] park: OK (0), detail=0, effect=none
+> config
+  outputs: 0xff00
+  polarity: 0x0000
+  directions: 0xf000
+[I] config: OK (0), detail=0, effect=none
+> last
+  outputs: 0xff00
+  polarity: 0x0000
+  directions: 0xf000
+  inputs: 0xff00
+  not as the driver knew: none
+  read at: 1164 ms
+[I] last: OK (0), detail=0, effect=none
+> verify 0xff00 0 0xf000
+  outcome: SUCCEEDED
+  last step: VERIFY_DIRECTIONS
+  transfers: 3
+  done: all
+  other than wanted: none
+  after a failed write: none
+[I] verify: OK (0), detail=0, effect=none
+> verify 0xff00 0 0xff00
+  outcome: MISMATCH
+  last step: VERIFY_DIRECTIONS
+  transfers: 3
+  done: all
+  other than wanted: directions
+  after a failed write: none
+[E] verify: VERIFY_MISMATCH (15), detail=8, effect=none, register image mismatch
+> apply 0x00ff 0 0xff00 confirm
+  outcome: SUCCEEDED
+  last step: POINTER_PARK
+  transfers: 8
+  done: all
+  other than wanted: none
+  after a failed write: none
+  inputs: 0xffff
+  park: OK
+[I] apply: OK (0), detail=0, effect=changed, verified=yes
+> reg 6
+  value: 0x00
+[I] reg: OK (0), detail=0, effect=none
+> reg 6 2
+  data: 00ff
+[I] reg: OK (0), detail=0, effect=none
+> reg select 2
+[I] reg select: OK (0), detail=0, effect=none
+> reg next 4
+  data: ff00ff00
+[I] reg next: OK (0), detail=0, effect=none
+> wreg 2 0x55 confirm
+[I] wreg: OK (0), detail=0, effect=changed, verified=yes
+> status
+  state: READY
+  settings the driver knows: polarity+directions
+  after a failed write: none
+  job: none
+[I] status: OK (0), detail=0, effect=none
+> wreg 2 0x55 0xaa confirm
+[I] wreg: OK (0), detail=0, effect=changed, verified=yes
+> status
+  state: READY
+  settings the driver knows: all
+  after a failed write: none
+  job: none
+[I] status: OK (0), detail=0, effect=none
+> op
+  active: no
+  request: 0
+  next step: none
+  result_waits: no
+[I] op: OK (0), detail=0, effect=none
+> op verify 0xaa55 0 0xff00
+[I] op verify: accepted, limit_ms=86400000, cancel stops it
+>> op
+  active: yes
+  request: 6
+  next step: VERIFY_OUTPUTS
+  result_waits: no
+[I] op: OK (0), detail=0, effect=none
+> >> op poll 2
+  transfers: 2
+  next step: VERIFY_DIRECTIONS
+  done: no
+[I] op poll: OK (0), detail=0, effect=none
+> >> op poll 9
+  transfers: 1
+  next step: COMPLETE
+  done: yes
+[I] op poll: OK (0), detail=0, effect=none
+> 
+  outcome: SUCCEEDED
+  last step: VERIFY_DIRECTIONS
+  transfers: 3
+  done: all
+  other than wanted: none
+  after a failed write: none
+[I] op verify: OK (0), detail=0, effect=none
+> op read
+[I] op read: accepted, limit_ms=86400000, cancel stops it
+>> out 0 confirm
+[E] out: BUSY (-), detail=0, effect=none, op read is running, use cancel
+> >> op timeout
+[I] op timeout: OK (0), detail=0, effect=none
+> 
+  outcome: TIMED_OUT
+  last step: READ_INPUTS
+  transfers: 0
+  done: none
+  other than wanted: none
+  after a failed write: none
+[E] op read: TIMEOUT (4), detail=0, effect=none, operation timed out
+> op apply 0 0 0 confirm
+[I] op apply: accepted, limit_ms=86400000, cancel stops it
+>> op poll 1
+  transfers: 1
+  next step: APPLY_POLARITY
+  done: no
+[I] op poll: OK (0), detail=0, effect=changed, verified=no
+> >> cancel
+[I] cancel: OK (0), detail=0, effect=none, stopped=op apply
+> 
+  outcome: CANCELLED
+  last step: APPLY_POLARITY
+  transfers: 1
+  done: outputs
+  other than wanted: none
+  after a failed write: none
+[E] op apply: CANCELLED (-), detail=0, effect=changed, verified=no, stopped by cancel
+> status
+  state: READY
+  settings the driver knows: all
+  after a failed write: none
+  job: none
+[I] status: OK (0), detail=0, effect=none
+> init
+[I] init: OK (0), detail=0, effect=none
+> selftest confirm
+[I] selftest: accepted, limit_ms=30000, cancel stops it
+  probe
+  latches
+  polarity
+  directions
+  levels
+[I] selftest: OK (0), detail=0, effect=changed, restored=yes
+> walk 100 confirm
+[I] walk: accepted, limit_ms=13200, cancel stops it
+[I] walk: OK (0), detail=0, effect=changed, restored=yes
+> walk 1000 confirm
+[I] walk: accepted, limit_ms=27600, cancel stops it
+>> release
+[E] walk: CANCELLED (-), detail=0, effect=changed, restored=yes, stopped by release
+> 
+[I] release: OK (0), detail=0, effect=changed, verified=yes
+> sweep 10 confirm
+[I] sweep: accepted, limit_ms=13520, cancel stops it
+[I] sweep: OK (0), detail=0, effect=changed, restored=yes
+> stress 250
+[I] stress: accepted, limit_ms=72500, cancel stops it
+  1: 65535 to 65535, failed 0 of 100
+  101: 65535 to 65535, failed 0 of 100
+  201: 65535 to 65535, failed 0 of 50
+[I] stress: OK (0), detail=0, effect=none, ok=250, failed=0
+> stress 100000
+[I] stress: accepted, limit_ms=25010000, cancel stops it
+>> status
+  state: READY
+  settings the driver knows: all
+  after a failed write: none
+  job: stress
+[I] status: OK (0), detail=0, effect=none
+> >> cancel
+[I] cancel: OK (0), detail=0, effect=none, stopped=stress
+> 
+  1: 65535 to 65535, failed 0 of 17
+[E] stress: CANCELLED (-), detail=0, effect=none, ok=17, failed=0, stopped by cancel
+> allhigh confirm
+[I] allhigh: OK (0), detail=0, effect=changed, verified=yes
+> alllow confirm
+[I] alllow: OK (0), detail=0, effect=changed, verified=yes
+> safe
+[I] safe: OK (0), detail=0, effect=changed, verified=yes
+> result
+  for: 0
+  name: safe
+  code: OK
+  detail: 0
+  effect: changed
+  rows: 0
+  verified: yes
+[I] result: OK (0), detail=0, effect=none
+> invalidate
+[I] invalidate: OK (0), detail=0, effect=none
+> status
+  state: READY
+  settings the driver knows: none
+  after a failed write: none
+  job: none
+[I] status: OK (0), detail=0, effect=none
+> init
+[I] init: OK (0), detail=0, effect=none
+> unbind
+[I] unbind: OK (0), detail=0, effect=none
+> status
+  state: UNINIT
+  settings the driver knows: none
+  after a failed write: none
+  job: none
+[I] status: OK (0), detail=0, effect=none
+> read
+  inputs: not read
+[E] read: NOT_INITIALIZED (1), detail=0, effect=none, driver not bound
+> release
+  addr: 0x20
+[I] release: OK (0), detail=0, effect=changed, verified=yes
+> addr
+  selected: 0x20
+  used: none
+[I] addr: OK (0), detail=0, effect=none
+> addr 0x21
+  selected: 0x21
+  used: none
+[I] addr: OK (0), detail=0, effect=none
+> init
+[E] init: I2C_ERROR (3), detail=-1, effect=none, I2C transport error
+> probe 0x21
+[E] probe: I2C_NACK_ADDR (10), detail=-1, effect=none, Nobody answers at this address
+> probe 0x20
+  answers at: 0x20
+  identity: none
+[I] probe: OK (0), detail=0, effect=none
+> addr 0x20
+  selected: 0x20
+  used: none
+[I] addr: OK (0), detail=0, effect=none
+> init
+[I] init: OK (0), detail=0, effect=none
+> probe
+  answers at: 0x20
+  identity: none
+[I] probe: OK (0), detail=0, effect=none
+> scan
+[I] scan: accepted, limit_ms=60000, cancel stops it
+  0x20
+[I] scan: OK (0), detail=0, effect=none, found=1
+> busrecover
+[W] would change: clocks go out that end the transfer of any device
+[W] type: busrecover confirm
+[E] busrecover: CONFIRM_MISSING (-), detail=0, effect=none, nothing was sent
+> busrecover confirm
+[I] busrecover: OK (0), detail=0, effect=changed, verified=yes
+> health
+  state: READY
+  failures in a row: 0
+  total_failed: 0
+  total_ok: 6
+  last good transfer at: 5980 ms
+  last failed transfer at: 0 ms
+  last_error: OK
+  last_detail: 0
+[I] health: OK (0), detail=0, effect=none
+> color off
+[I] color: OK (0), detail=0, effect=none
+> cancel
+[I] cancel: OK (0), detail=0, effect=none, stopped=none
+> 

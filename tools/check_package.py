@@ -31,6 +31,7 @@ REQUIRED_FILES = {
     "docs/hardware_validation.md",
     "docs/register_reference.md",
     "examples/01_basic_bringup_cli/main.cpp",
+    "examples/README.md",
     "examples/espidf_basic/main/main.cpp",
     "idf_component.yml",
     "include/PCA9555/CommandTable.h",

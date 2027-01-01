@@ -111,10 +111,9 @@ new binding in place for diagnostics.
 `probe()` sends one command byte (`0x06`) without updating health. It returns
 `DEVICE_NOT_FOUND` only when the adapter reports a proven address NACK. On the
 pinned Arduino-ESP32 3.3.11 with ESP-IDF 5.5.5, an absent device can produce
-Wire result 4 (`I2C_BUS`) on this nonempty write. A bus error alone cannot
-establish absence. The Arduino scanner uses an empty Wire write for an
-address-only check. The native ESP-IDF example calls `i2c_master_probe()`
-directly for its address checks.
+Wire result 4 on this nonempty write. A bus error alone cannot establish
+absence. The commands `probe 0x20` and `scan` of the examples send only the
+address, and there a missing answer is a proof.
 
 Return `TransportResult::Ok(txBytes, rxBytes)` with exact byte counts.
 The driver rejects a short success. On failure, include the counts known
@@ -438,33 +437,117 @@ Version 3.0.0 is a breaking release:
 - there is no rare-operation, maintenance, NVM, or calibration API because the
   PCA9555 has none of those chip functions.
 
-## Examples and validation
+## Examples
 
-- The [Arduino CLI](https://github.com/janhavelka/PCA9555/blob/main/examples/01_basic_bringup_cli/main.cpp) uses Wire and
-  supports the serial HIL runner. Review pins in `examples/common/BoardConfig.h`
-  and the device address in `setup()` before use.
-- The [native ESP-IDF CLI](https://github.com/janhavelka/PCA9555/blob/main/examples/espidf_basic/README.md) owns its bus and
-  console independently. The Arduino helpers in `examples/common/` are
-  example-only code.
+Both examples are the same diagnostic console, for
+[Arduino](https://github.com/janhavelka/PCA9555/blob/main/examples/01_basic_bringup_cli/main.cpp)
+and for [ESP-IDF](https://github.com/janhavelka/PCA9555/blob/main/examples/espidf_basic/main/main.cpp).
+The [examples guide](https://github.com/janhavelka/PCA9555/blob/main/examples/README.md)
+says how to start it and shows a first session. Pins, address and the safe state
+of your board stand in `examples/common/BoardConfig.h`.
 
-Both examples bind passively and probe explicitly. Neither establishes
-register shadows at startup. On ESP32 the Arduino example also pulses SCL,
-generates a STOP and scans the bus before binding. Check bus ownership,
-wiring and loads before booting the example.
+The console is a diagnostic tool, not a production bus manager. It owns the bus
+alone. The start frees the bus, reads the settings of the chip and writes nothing.
 
-Both CLIs accept 1 through 10,000 cycles for `stress` (default 10) and
-`stress_mix` (default 50). Mixed stress drives outputs and requires a final
-`confirm` token.
+Commands that can switch something outside need the last word `confirm`.
+`release` makes all pins inputs, never asks and works in every state. `wreg`
+writes only latches and polarity (registers 2 to 5). For the directions use the
+`dir` commands, which write the latches first.
 
-The CLI raw-write commands `wreg` and `wregs` accept only Output and Polarity
-register starts `2` through `5`. Configuration registers `6` and `7` are
-intentionally rejected; use the named direction commands so output latches are
-preloaded safely before pins become outputs.
+### Console commands
 
-`recover confirm` applies the example fixture image with high output
-latches, normal polarity and all pins set to input. It can change levels
-on active outputs before changing direction. It does not repair the bus
-or restore the previous settings.
+`help` shows this list. The word in brackets is the class: `read`, `cached` and
+`clears` change nothing, `clears` also clears INT.
+
+<!-- commands -->
+```text
+[console]
+  help [group|command]             - [cached] List commands or explain one
+  version                          - [cached] Library, commit, framework, board
+  status                           - [cached] Last known state of driver and job
+  result                           - [cached] End of the last command that was not cached
+  cancel                           - [cached] Stop the running job
+  color <on|off>                   - [cached] Colour of the text for people
+[inputs]
+  read                             - [clears] Read all pins. Like every read of pins it clears INT
+  read port <port:0..1>            - [clears] Read one port
+  read pin <pin:0..15>             - [clears] Read one pin, 0 is P00, 8 is P10, 15 is P17
+  read fast <count:1..32>          - [clears] Read all pins often in one transfer
+  pins                             - [clears] Direction, level, latch, polarity of each pin
+  int clear                        - [clears] Read all pins only to clear INT
+  park                             - [read] Send command byte 02h, so that other chips cannot clear INT
+[outputs]
+  out                              - [read] Read the latches, bit 0 is P00
+  out port <port:0..1>             - [read] Read the latches of one port
+  out pin <pin:0..15>              - [read] Read the latch of one pin
+  out <value:0..65535> confirm     - [load] Write all latches
+  out port <port:0..1> <value:0..255> confirm - [load] Write the latches of a port
+  out pin <pin:0..15> <low|high> confirm - [load] Write the latch of one pin
+  out set <mask:0..65535> confirm  - [load] These latches high
+  out clear <mask:0..65535> confirm - [load] These latches low
+  out toggle <mask:0..65535> confirm - [load] Change these latches
+  out mask <mask:0..65535> <values:0..65535> confirm - [load] Write only these latches
+  out fast <data:hex 2..64> confirm - [load] Port 0, port 1 and again in one transfer
+[directions]
+  release                          - [setting] All pins are inputs, works in every state
+  safe                             - [setting] Safe state of BoardConfig.h, works in every state
+  dir                              - [read] Read the directions, 1 is an input
+  dir port <port:0..1>             - [read] Read the directions of one port
+  dir pin <pin:0..15>              - [read] Read the direction of one pin
+  dir <value:0..65535> confirm     - [load] Write all latches, then all directions
+  dir port <port:0..1> <value:0..255> confirm - [load] The same for one port
+  dir pin <pin:0..15> <in|out> confirm - [load] Latches, then one pin
+  dir in <mask:0..65535> confirm   - [load] Latches, then these pins are inputs
+  dir out <mask:0..65535> confirm  - [load] Latches, then these pins are outputs
+  drive <mask:0..65535> <values:0..65535> confirm - [load] These pins are outputs at these levels
+  allhigh confirm                  - [load] All pins are outputs and high
+  alllow confirm                   - [load] All pins are outputs and low
+[polarity]
+  pol                              - [read] Read the polarity, 1 inverts what is read
+  pol port <port:0..1>             - [read] Read the polarity of one port
+  pol pin <pin:0..15>              - [read] Read the polarity of one pin
+  pol <value:0..65535>             - [setting] Write the polarity of all pins
+  pol port <port:0..1> <value:0..255> - [setting] Write the polarity of one port
+  pol pin <pin:0..15> <on|off>     - [setting] Invert one pin or not
+  pol set <mask:0..65535>          - [setting] Invert these pins too
+  pol clear <mask:0..65535>        - [setting] Do not invert these pins
+[chip]
+  init                             - [setting] Start the driver at the address of addr, it takes the chip as it is
+  config                           - [read] Read all settings from the chip
+  last                             - [cached] What the last reads have shown
+  apply <outputs:0..65535> <polarity:0..65535> <directions:0..65535> confirm - [load] Write all and compare
+  verify <outputs:0..65535> <polarity:0..65535> <directions:0..65535> - [read] Compare all settings
+  por                              - [read] Are all pins inputs as after power on?
+  invalidate                       - [setting] Tell the driver that the chip lost its settings
+  health                           - [cached] Counters and last error of the driver
+  unbind                           - [setting] Forget the chip, no transfer
+[registers]
+  reg <reg:0..7>                   - [clears] Read a register, 0 and 1 clear INT
+  reg <reg:0..7> <count:1..2>      - [clears] Read one or both registers of a pair
+  reg select <reg:0..7>            - [read] Send only this command byte
+  reg next <count:1..64>           - [clears] Read from the selected register, no command byte
+  wreg <reg:2..5> <value:0..255> confirm - [load] Write a latch or polarity register
+  wreg <reg:2..5> <value:0..255> <next:0..255> confirm - [load] Write both of a pair
+[bus]
+  scan                             - [read] Look for devices
+  probe                            - [read] Does the chip answer? It has no identity
+  probe <addr:0x08..0x77>          - [read] Does a device answer at this address?
+  addr                             - [cached] Selected address and the one in use
+  addr <addr:0x20..0x27>           - [cached] Select the address for init
+  busrecover confirm               - [bus] Free a stuck bus
+[operations]
+  op                               - [cached] State of the operation that op poll moves on
+  op apply <outputs:0..65535> <polarity:0..65535> <directions:0..65535> confirm - [load] Write all
+  op verify <outputs:0..65535> <polarity:0..65535> <directions:0..65535> - [read] Compare all
+  op read                          - [clears] Read all pins
+  op poll <transfers:0..255>       - [setting] Move it on by so many transfers
+  op timeout                       - [setting] End it as if its time was over
+[tests]
+  stress <count:1..100000>         - [clears] Read pins and settings, a changed setting is an error
+  walk <ms:0..1000> confirm        - [load] One high pin after the other, then as before
+  sweep <ms:0..1000> confirm       - [load] Pins go high one by one, then low
+  selftest confirm                 - [load] Latches, polarity, directions, levels
+```
 
 ## Documentation
 

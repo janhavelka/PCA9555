@@ -87,8 +87,10 @@ examples/
   common/testkit/        - Copy of the shared console and bus, never edit it here
 test/test_driver/        - Native Unity tests of the driver
 test/test_console/       - The shipped console with a model of the chip
+test/hil/                - The console with the model as a program for the test plan
 test/testkit/            - Copy of the shared test helper, never edit it here
-tools/                   - Contract checkers, package check, HIL runner
+tools/                   - Contract checkers, package check, hardware test plan
+                           run_pca9555_hil.py and its PC test test_pca9555_plan.py
 tools/testkit/           - Copy of the shared test runner, never edit it here
 scripts/                 - generate_version.py, pio.cmd (Windows wrapper)
 docs/                    - Durable public documentation (see docs/README.md)

@@ -1,0 +1,12 @@
+{
+ "format": "hil-bench", "format_version": 1,
+ "board": "a1b2c3", "label": "bench-01", "target": "esp32s3",
+ "baud": 115200, "dtr": false,
+ "part": "PCA9555PW in TSSOP-24, marking PD9555", "part_proof": "person",
+ "probe": {"addr": "0x20"},
+ "supply_mv": 3300, "wiring": "SDA 8, SCL 9, pull-ups 4k7, A0 A1 A2 to GND, INT open, P00 to P17 open", "other_devices": [],
+ "allowed_classes": ["setting", "load", "bus"],
+ "off": ["release"], "load": {"text": "nothing is connected to the 16 pins", "max_on_s": 60},
+ "ranges": {"inputs": [65535, 65535]},
+ "operator": "initials"
+}

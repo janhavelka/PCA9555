@@ -136,11 +136,12 @@ pca::Config setup(uint8_t address) {
   return config;
 }
 /// Takes the chip as it is. Without an answer the driver stays unbound, so that "release" goes to the chip that has answered last.
-Result init(Call&) {
+Result init(Call& c) {
   ObservedState seen;
   Status s = chip().bind(setup(app->selected));
   if (s.ok()) s = learn(chip(), seen);
-  if (!s.ok()) (void)chip().detach();
+  if (s.ok()) showSettings(c, {}, seen.registers);  // pins can drive already
+  else (void)chip().detach();
   return answer(s);
 }
 Result freeBus() {
@@ -154,9 +155,20 @@ Result startChip(Call& c) {
 }
 Result unbind(Call&) { return answer(chip().detach()); }
 Result invalidate(Call&) { return answer(chip().invalidateDeviceState()); }
+
+/// For commands that the runner needs in every state. Without a started driver they go to the PCA9555 that has answered last.
+uint8_t usedAddress() { return chip().isBound() ? chip().getConfig().i2cAddress : app->answered; }
+template <class Use>
+Status withDriver(Use&& use) {
+  if (chip().isBound()) return use(chip());
+  pca::PCA9555 other;
+  const Status s = other.bind(setup(app->answered));
+  return s.ok() ? use(other) : s;
+}
 Result config(Call& c) {
   ObservedState seen;
-  const Result r = answer(chip().readObservedState(seen));
+  const Result r = answer(withDriver([&](pca::PCA9555& d) { return d.readObservedState(seen); }));
+  if (r.ok()) c.hexValue("chip", usedAddress(), 2, named("chip at"));
   showSettings(c, r, seen.registers);
   return r;
 }
@@ -202,18 +214,10 @@ Result last(Call& c) {
 }
 
 // ---------------------------------------------------------------- off
-/// Works in every state, because the runner ends a load with it. Without a started driver it goes to the PCA9555 that has answered last.
 template <class Switch>
 Result switchOff(Call& c, Switch&& turn) {
-  Status s;
-  if (chip().isBound()) {
-    s = turn(chip());
-  } else {
-    pca::PCA9555 other;
-    c.hexValue("addr", app->answered, 2);
-    s = other.bind(setup(app->answered));
-    if (s.ok()) s = turn(other);
-  }
+  if (!chip().isBound()) c.hexValue("addr", app->answered, 2);
+  const Status s = withDriver(turn);
   c.verified(s.ok());
   return answer(s);
 }
@@ -461,8 +465,8 @@ Result showPresence(Call& c, const Status& s, uint8_t address) {
   return {};
 }
 Result probe(Call& c) {
-  const Status s = chip().probe();
-  return showPresence(c, s, chip().getConfig().i2cAddress);
+  const Status s = withDriver([](pca::PCA9555& d) { return d.probe(); });
+  return showPresence(c, s, usedAddress());
 }
 Result probeAddress(Call& c) { return showPresence(c, pca9555_bus::status(app->bus.probe(byte(c, 0), TRANSFER_MS)), byte(c, 0)); }
 Result busRecover(Call& c) {
@@ -554,7 +558,8 @@ Result withRestore(Call& c, uint32_t limitMs, Test&& test) {
   ObservedState before;
   const Status read = learn(chip(), before), s = sameAsKnown(read, before);
   if (!s.ok()) return answer(s);
-  const Result r = test();
+  Result r = test();
+  if (r.ok()) r = answer(compare());  // a chip that has restarted in the meantime did not drive its pins
   const Status back = putBack(before.registers);
   c.cleanup(answer(back));
   c.restored(back.ok());

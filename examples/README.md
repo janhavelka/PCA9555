@@ -25,7 +25,7 @@ idf.py -C examples/espidf_basic set-target esp32s3 build flash monitor
 Both work with ESP32-S3 (USB Serial/JTAG) and ESP32-S2 (USB CDC). Use
 `esp32s2dev` or `esp32s2` for the S2.
 
-The start frees the bus and reads the settings of the chip. It writes nothing, so
+The start frees the bus and shows the settings of the chip. It writes nothing, so
 pins that drive something stay as they are. It does not wait for a terminal, so
 press Enter if you see no prompt.
 
@@ -48,8 +48,9 @@ that runs. The list is also in the [README](../README.md#console-commands).
 
 - Pins have the numbers 0 to 15: 0 is P00, 7 is P07, 8 is P10 and 15 is P17. Port 0
   is the low byte of a value and port 1 the high byte.
-- `config` reads all settings from the chip. `last` shows what the last reads have
-  found, without the bus.
+- `config` reads all settings from the chip, also without a started driver. Then it
+  asks the PCA9555 that has answered last, `chip at` is its address. `last` shows
+  what the last reads have found, without the bus.
 - Each command that writes compares all settings before and after it. If the chip
   has restarted alone, the command says `VERIFY_MISMATCH` and writes nothing. Then
   look at `config`. `init` takes the chip as it is, and `apply` writes what you want.
@@ -84,7 +85,8 @@ write latches or make outputs need `confirm`:
   and directions of `PCA9555_SAFE_OUTPUTS` and `PCA9555_SAFE_DIRECTIONS` in
   `common/BoardConfig.h`. Without your values it is the state after power on.
 - `walk`, `sweep` and `selftest` drive all 16 pins. They read the settings first and
-  put them back, also after an error or a stop, and then say `restored=yes`.
+  put them back, also after an error or a stop, and then say `restored=yes`. If the
+  chip has restarted in the meantime, they say `VERIFY_MISMATCH`.
   `selftest` also reads the level of each pin, so a load that holds a pin is an error.
 
 No command brings old outputs back by itself after a restart of the chip.

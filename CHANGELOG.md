@@ -21,7 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   constants with literal values from the data sheet.
 - Console commands `release` and `safe`, which work in every state and never ask.
   `release` makes all pins inputs. `safe` writes the latches and directions of
-  `PCA9555_SAFE_OUTPUTS` and `PCA9555_SAFE_DIRECTIONS`.
+  `PCA9555_SAFE_OUTPUTS` and `PCA9555_SAFE_DIRECTIONS`. `config` and `probe` also
+  work without a started driver.
+- `tools/run_pca9555_hil.py` tests a PCA9555 on a board, Arduino or ESP-IDF. It sends
+  every command of the console, compares all settings after each change, puts them
+  back and ends with one verdict and exit code. Pins drive only with `--allow-load`.
+  The [hardware validation](docs/hardware_validation.md) says what to wire and how to
+  start. `tools/test_pca9555_plan.py` runs the same plan in CI against the console
+  with a model of the chip, also with faults that it must find.
 - Console commands `apply`, `verify`, `config`, `last`, `init`, `unbind`, `addr`,
   `por`, `invalidate`, `park`, `int clear`, `read fast`, `out fast`, `out mask`,
   `drive`, `reg select`, `reg next`, `busrecover`, `result`, `cancel`, `color` and
@@ -34,14 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Both examples are the same console now, built from the shared parts of
   DriverBench in `examples/common/testkit/`. Each command has a class, one end line
   with code, detail and effect, and a form for programs. `help` lists the classes.
-- The start of the examples frees the bus, reads the settings of the chip and
+- The start of the examples frees the bus, shows the settings of the chip and
   writes nothing. It no longer scans the bus. The bus runs at 380 kHz instead of
   400 kHz, because 400 kHz makes the low time of SCL too short for Fast mode.
 - A console command that writes compares all settings before and after it. If the
   chip has restarted alone, it says `VERIFY_MISMATCH` and writes nothing.
 - `walk`, `sweep` and `selftest` put the settings back in an order in which no pin
   drives a level that nobody wants. Before, the old latches were written while all
-  pins still were outputs. They need the time as a number, `walk 200 confirm`.
+  pins still were outputs. A restart of the chip in the middle is an error now.
+  `walk` and `sweep` need the time as a number, `walk 200 confirm`.
 - Words of the console that are gone, and what stands for them:
 
   | Old | New |
@@ -102,11 +110,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   inputs with `setConfiguration(PortData::fromCombined(0xFFFF))`.
 - Corrected minimum, typical and maximum values for electrical characteristics
   and power-on reset timing against TI SCPS131J §6.5 and Table 10-1.
-- Run configured fixture recovery after completed benchmark warmups, including
-  failed commands. Stop dispatch when completion or recovery is uncertain,
-  preserve both outcomes and skip any subsequent soak on benchmark anomalies.
-  Require output opt-in for destructive recovery in custom plans. Reject
-  embedded CLI line controls and avoid automatic writes after previews.
 - Stop recompiling the Arduino framework on every PlatformIO build.
   `generate_version.py` now also runs as a `post:` script and adds the build
   time and commit to project sources only. Without the `post:` entry it warns
@@ -117,6 +120,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The two old consoles with their helpers `I2cTransport.h`, `I2cScanner.h`,
   `HealthDiag.h`, `CliShell.h`, `CliStyle.h`, `BuildConfig.h` and `Log.h` in
   `examples/common/`.
+- The old test runner `tools/run_i2c_hil.py` with its options. For
+  `--include-output-tests` use `--allow-load`, for `--soak-duration-s` use
+  `--soak-seconds`, and the address stands in the bench file. An own list of commands
+  (`--commands`) and the benchmark are gone.
 - Retired the completed audit prompt and superseded reports to Git history.
   Removed unused example helpers, test stubs and HIL verdict handling.
 

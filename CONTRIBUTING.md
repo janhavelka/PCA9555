@@ -18,10 +18,10 @@ python tools/check_core_timing_guard.py
 python tools/check_driver_tables.py
 python tools/check_cli_contract.py
 python tools/check_idf_example_contract.py
-python tools/check_hil_contract.py
-python tools/test_run_i2c_hil_parser.py
-python -m platformio test -e native
 python tools/testkit/check_copy.py
+python tools/run_pca9555_hil.py --bench docs/hil/bench.example.json --dry-run --full
+python tools/test_pca9555_plan.py
+python -m platformio test -e native
 python -m platformio run -e esp32s2dev
 python -m platformio run -e esp32s3dev
 python tools/check_package.py
@@ -42,6 +42,8 @@ copies from DriverBench. Never edit them here. `check_copy.py` finds a change.
 A new or changed console command needs a line in `test/test_console/session.txt`.
 `python -m platformio test -e native -f test_console -a --write` writes the answers
 there and the command list in `README.md`. Read the difference before you commit it.
+It also needs a row and a step in `tools/run_pca9555_hil.py`, else
+`tools/test_pca9555_plan.py` says that no good run sends it.
 
 `doxygen Doxyfile` is strict: undocumented public symbols and documentation
 errors fail the command. Generated output under `docs/doxygen/` is local and

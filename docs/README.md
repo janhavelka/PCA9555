@@ -11,7 +11,7 @@ and API contracts live in Doxygen comments under `include/PCA9555/`.
   pair wrapping, raw access, interrupt handling and errata.
 - [Chip notes](chip_notes.md) cover wiring, electrical limits, reset and layout.
 - [Hardware validation](hardware_validation.md) records target evidence,
-  HIL runner usage, serial constraints and [open gates](hardware_validation.md#open-gates).
+  what to wire, how to test a board and [open gates](hardware_validation.md#open-gates).
 - [ESP-IDF notes](espidf.md) cover component setup, transport ownership
   and static contract checks.
 - [Datasheet reference](datasheet_extraction.md) collects page-cited electrical

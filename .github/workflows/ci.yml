@@ -85,11 +85,14 @@ jobs:
       - name: Enforce ESP-IDF example contract
         run: python tools/check_idf_example_contract.py
 
-      - name: Enforce HIL runner contract
-        run: python tools/check_hil_contract.py
+      - name: Check the hardware test plan and its stored results
+        run: |
+          python tools/run_pca9555_hil.py --bench docs/hil/bench.example.json --dry-run --full
+          python tools/run_pca9555_hil.py --bench docs/hil/bench.example.json --dry-run --full --soak-seconds 604800
+          python tools/testkit/check_results.py
 
-      - name: Run HIL parser tests
-        run: python tools/test_run_i2c_hil_parser.py
+      - name: Run the hardware test plan against the model of the chip
+        run: python tools/test_pca9555_plan.py
 
       - name: Run native tests
         run: pio test -e native

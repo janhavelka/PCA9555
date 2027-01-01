@@ -172,6 +172,7 @@ void test_the_off_commands_work_in_every_state() {
       if (off == "release") check(b.chip.reg[6] == 0xFF && b.chip.reg[7] == 0xFF, what, text);
       else check(b.chip.settings() == Pca9555Model::Settings{0x5A, 0x5A, b.chip.reg[4], b.chip.reg[5], 0x7F, 0xFF}, what, text);
       check(!b.console.chip.operationActive() && !b.console.chip.operationResultPending(), what + " leaves an operation", text);
+      b.say(Lines{"probe", "config"});  // the runner needs both before it puts anything back
     }
   }
 }
@@ -241,6 +242,31 @@ void test_the_tests_put_everything_back() {
       });
     }
   }
+}
+/// The pins have not shown the patterns then, so the test must not end with OK.
+void test_a_restart_of_the_chip_during_a_test_is_an_error() {
+  for (const std::string& line : TESTS) {
+    uint32_t transfers = 0;
+    for (const bool restarts : {false, true}) {
+      Bench b;
+      b.say(SETUP);
+      const uint32_t from = b.chip.transfers;
+      b.chip.beforeTransfer = [&](uint32_t number) {
+        if (restarts && number == from + transfers / 2) b.chip.restart();
+      };
+      const std::string text = b.say(line);
+      transfers = b.chip.transfers - from;
+      check(has(text, "VERIFY_MISMATCH (") == restarts && has(text, "restored=yes"), line, text);
+      check(b.chip.settings() == AFTER_SETUP, line + " leaves other settings", text);
+    }
+  }
+}
+/// Who starts the board must see which pins drive already.
+void test_the_start_shows_the_settings_of_the_chip() {
+  Bench b;
+  checkHas(b.startText, "directions: 0xffff", "start");
+  b.say(SETUP);
+  checkHas(b.say("init"), "outputs: 0xfff5\n  polarity: 0x8421\n  directions: 0xfef0", "init");
 }
 void test_a_test_says_when_it_cannot_put_the_settings_back() {
   Bench b;
@@ -403,6 +429,8 @@ int main(int argc, char** argv) {
   RUN_TEST(test_one_lost_transfer_never_blocks_the_console);
   RUN_TEST(test_a_wrong_bit_in_a_write_is_found);
   RUN_TEST(test_the_tests_put_everything_back);
+  RUN_TEST(test_a_restart_of_the_chip_during_a_test_is_an_error);
+  RUN_TEST(test_the_start_shows_the_settings_of_the_chip);
   RUN_TEST(test_a_test_says_when_it_cannot_put_the_settings_back);
   RUN_TEST(test_a_restart_of_the_chip_is_found_before_a_pin_drives);
   RUN_TEST(test_reading_rows_write_no_setting);

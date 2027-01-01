@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rules of the examples that no compiler sees.
+"""Rules of the examples and of the hardware document that no compiler sees.
 
 The table of the console proves its commands at compile time, the test test_console runs them.
 """
@@ -27,6 +27,20 @@ def read(name: str) -> str:
     if not path.is_file():
         fail(f"missing {name}")
     return path.read_text(encoding="utf-8")
+
+
+def check_hardware_document() -> None:
+    """Nobody may claim more than the evidence shows."""
+    text = read("docs/hardware_validation.md")
+    for phrase in ("tools/run_pca9555_hil.py", "hil_logs/", "no identity register", "shared-bus evidence", "| PARTIAL"):
+        if phrase not in text:
+            fail(f"docs/hardware_validation.md must say {phrase!r}")
+    if "hil_logs/" not in read(".gitignore").splitlines():
+        fail(".gitignore must have hil_logs/")
+    both = (text + read("README.md")).lower()
+    for what in ("hardware validation", "field-grade validation", "industry-grade validation", "production validation", "hardware tests"):
+        if f"{what} passed" in both:
+            fail(f"nothing proves the claim \"{what} passed\"")
 
 
 def main() -> int:
@@ -63,6 +77,7 @@ def main() -> int:
         if (env.get("monitor_dtr", "0") == "1") != ("ARDUINO_USB_MODE=0" in env.get("build_flags", "")):
             fail(f"[{section}] needs monitor_dtr = 1 with ARDUINO_USB_MODE=0, and only then")
 
+    check_hardware_document()
     print("CLI contract PASSED")
     return 0
 

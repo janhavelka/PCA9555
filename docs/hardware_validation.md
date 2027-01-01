@@ -1,16 +1,19 @@
 # Hardware Validation
 
-The serial runner targets the Arduino ESP32-S3 example. Keep generated
-summaries and any separate captures under `hil_logs/`, which Git ignores.
-An I2C ACK proves address response only. The PCA9555 has no chip-ID register.
+`tools/run_pca9555_hil.py` tests a PCA9555 on a board over the diagnostic console.
+It sends every command, compares the answers and all settings, puts the old settings
+back and ends with one verdict. Results lie in `hil_logs/`, which Git ignores. The
+PCA9555 has no identity register, so an answer proves only that a device is at the
+address. A person reads the type from the chip.
 
 ## Evidence On Record
 
 The [July 2026 reports](https://github.com/janhavelka/PCA9555/tree/v3.0.1/docs/reports)
-summarize the following Arduino ESP32-S3 runs. Both carried the verdict
-`OPERATOR_REVIEW_REQUIRED`. They predate v3.0.3 and provide no electrical,
+summarize the following Arduino ESP32-S3 runs. Both used the old runner and carried
+the verdict `OPERATOR_REVIEW_REQUIRED`. They predate v3.0.3 and provide no electrical,
 analyzer, reset or shared-bus evidence. Neither ESP32-S2 nor native ESP-IDF
-has runtime qualification on record.
+has runtime qualification on record. The present console and plan have run only
+against a model of the chip on a PC.
 
 | Date | Target | Result |
 | --- | --- | --- |
@@ -21,142 +24,114 @@ The COM4 session ended `READY` with 2,604 tracked successes and zero failures.
 Those counters included successful pointer parks. Since v3.0.3 a successful
 park leaves health unchanged. Compare counts only under matching rules.
 
-## Known Constraint
+## What To Wire
 
-The June 2026 v2-era ESP32-S3 run used native USB CDC. Opening the port reset the
-target, and long sessions also timed out, so the run did not prove continuous
-firmware uptime. Use a non-resetting UART or another stable command channel for
-the strongest uptime evidence. The runner keeps one serial session open by
-default and correlates each known response with command-specific evidence so a
-delayed prompt cannot be mistaken for the next command. Opening the native USB
-CDC port can still reset some boards; do not reopen it during an uptime claim.
-The runner sets DTR/RTS before opening the port. Start with an empty CLI line.
-The leading newline can submit pending input. The following `health` command
-establishes fresh framing without issuing I2C transfers.
+One PCA9555 at SDA GPIO 8 and SCL GPIO 9 with pull-ups, supply and ground. Leave all
+16 pins and INT open. Nobody has to do anything during the run.
+
+A case drives pins only with `--allow-load`, and then it drives all 16 pins low and
+high. **Never run it with something at the pins that must not switch, or that drives a
+pin itself.** Without `--allow-load` all pins that are inputs stay inputs, also if
+something is connected to them.
+
+The start of the console frees the bus and only reads. If other devices are on the
+bus, check that nobody else uses it during the run.
+
+## The Bench File
+
+Copy `docs/hil/bench.example.json` from the repository to a place outside of it, one
+file for each chip, and change:
+
+| Field | What to write |
+| --- | --- |
+| `board` | The six digits that `version` shows as `board` |
+| `label` | Your name for the board, as it is written on it |
+| `target` | `esp32s3` or `esp32s2` |
+| `dtr` | `true` for the ESP32-S2 with Arduino (USB CDC with TinyUSB), else `false` |
+| `part` | Type, package and marking of the chip as you read them. `part_proof` stays `person` |
+| `probe` | The address that A2, A1 and A0 select. For another one than 0x20 build the firmware with the define `PCA9555_I2C_ADDRESS`, see `examples/README.md` |
+| `supply_mv`, `wiring` | What you measured and connected |
+| `other_devices` | Every other device on the bus as `{"addr": "0x21", "name": "second PCA9555", "general_call_ok": true}`. The last part is needed with the class `bus`, which only frees the bus with clocks and a STOP |
+| `allowed_classes` | Leave `load` out if something is connected to the pins |
+| `off` | `release` makes all pins inputs. Name `safe` if your load needs driven levels to be off |
+| `load` | What is connected to the pins, and for how many seconds it may be on |
+| `ranges` | Levels of the pins, see below |
+| `operator` | Your initials |
+
+`ranges` has two numbers for `inputs`, with bit 0 for P00 and bit 15 for P17: the pins
+that are surely high while they are inputs, and the pins that may be high. Open pins are
+high because of the pull-ups of 100 kOhm in the chip (TI SCPS131J §8.3.2), so `[65535, 65535]`
+is right if nothing is connected. P00 at GND is `[65534, 65534]`. If nobody knows the
+level of P17 it is `[32767, 65535]`. Without `inputs` only the levels of outputs are
+judged. If the firmware has its own `PCA9555_SAFE_OUTPUTS` and `PCA9555_SAFE_DIRECTIONS`,
+write them as `"safe_outputs": [<value>, <value>]` and `"safe_directions"`.
 
 ## Run A Target
 
-Before driving pins, record the commit, board and framework, serial channel,
-PCA9555 marking and address straps, supply voltage, I2C speed, pull-ups, INT
-wiring, fixture, and current limits. Do not externally drive a pin configured
-as an output. The PCA9555 has no software reset; POR testing requires a real
-power cycle.
-
-Check bus ownership before powering the board. On ESP32 the Arduino example
-pulses SCL, generates a STOP, initializes Wire, scans the bus and probes the
-configured address at startup. Use a fixture where that sequence is safe.
-Check pins in `examples/common/BoardConfig.h` and the address in `setup()`.
-The runner's `--address` sets the expected scan result and report label.
-It cannot change the firmware address.
-
-Build and flash the ESP32-S3 example separately. For Windows use the
-following commands. On other platforms substitute `python -m platformio`
-for `.\scripts\pio.cmd`.
+Flash the console from a clean checkout, press reset, close every terminal and run
+from this same checkout (`python -m pip install pyserial` is needed for a port):
 
 ```text
-.\scripts\pio.cmd run -e esp32s3dev -t upload
-python -m pip install pyserial
+python tools/run_pca9555_hil.py --bench <BENCH_FILE> --dry-run --full
+python tools/run_pca9555_hil.py --bench <BENCH_FILE> --port <PORT> --framework arduino --full
 ```
 
-Replace `<PORT>` with the actual serial port. The default commands leave
-output settings alone. Input reads can acknowledge interrupts and change
-the register pointer.
+The first line opens nothing and lists every command. `--framework esp-idf` is for
+the ESP-IDF example. Without `--full` or an `--allow` option the runner only reads,
+which clears INT. A full run takes one to two minutes. `--help` lists all options.
 
-```text
-python tools/run_i2c_hil.py --port <PORT> --baud 115200 --address 0x20
-```
+| Verdict | Exit code | Meaning |
+| --- | --- | --- |
+| PASS | 0 | Everything that the options allow ran and was good, and the settings are as before |
+| FAIL | 1 | Board, chip or library did something wrong, for example a restart or a late answer |
+| BLOCKED | 2 | Nothing was tested, for example wrong firmware or a wrong bench file |
+| INCONCLUSIVE | 3 | Nobody can tell, for example after Ctrl+C or a lost port |
 
-- `--dry-run` records the command plan without opening the port or exercising
-  benchmark and soak loops. `--parser-self-test` tests host classification.
-- `--include-output-tests` permits writes on a safe fixture. Mutating CLI
-  commands still require `confirm`.
-- `--include-soak` enables `stress 1000`. Use `--soak-duration-s` for a timed run.
-- `--include-fault-tests` enables the built-in bus-silent CLI guard checks
-  for invalid arguments, unknown commands and missing confirmations. The
-  runner compares reported health and settings before and after the block.
-  Physical I2C, wiring, timeout and power faults require separate tests.
-- `--commands` replaces the built-in command plan, including the guard block
-  and its state comparison. Declare any required recovery explicitly in
-  JSON command objects.
-- `--timeout-s` sets a minimum for the command and its recovery. The runner
-  preserves longer command-specific bounds.
+`result.json` in `hil_logs/<run_id>/` has every step, and in `not_tested` what this run
+says nothing about. If a run was killed, `--restore-from <FOLDER>` puts the settings
+back. Store the result of the newest full run for each target and framework as
+`docs/hil/<run_id>.json` and add a line to the evidence above. A PASS does not close
+the gates below that need an instrument.
 
-### Completion and fixture recovery
+The runner opens the port once. If opening it or anything else restarts the ESP32,
+the run ends with FAIL, because each start has its own number.
 
-For a command with recovery metadata, the runner requests the configured
-recovery once, immediately after the command completes. This includes benchmark
-warmups, measured samples and soak steps, even when the primary command
-reports an error or reaches the failure limit. The built-in `recover confirm`
-applies the example fixture image (latches high, normal polarity, all inputs).
-It does not restore arbitrary prior settings. Check the image against your
-fixture before opting in.
+### Long runs
 
-- Supply one CLI command per entry. Line breaks, NUL, backspace and DEL can
-  change what the CLI executes, so the runner rejects the whole step before
-  sending either command. A confirmation preview does not automatically add
-  a recovery write. JSON plans can explicitly specify a recovery command.
-- Startup requires the driver health marker. An error and prompt from a
-  previous command cannot authorize a new run.
-- A prompt correlated with the command's response can establish completion.
-  Complete expected evidence followed by the idle gap also counts when the
-  prompt is delayed. Silence alone cannot establish completion.
-- On timeout, lost serial connection or inconclusive idle, dispatch stops.
-  If recovery was owed but could not be sent, the summary flags it as pending.
-  If recovery was attempted and failed or remains unconfirmed, dispatch also
-  stops regardless of the soak failure limit. In either case check the fixture
-  and restore a known state before resuming.
-- Check the primary and recovery results separately. A successful recovery
-  cannot erase a primary error. A warmup anomaly prevents measurement and
-  a benchmark anomaly prevents a subsequent soak. `--benchmark-warmup` counts
-  primary attempts. Warmups and their recoveries are excluded from measured
-  timing and counts. Measured recovery attempts count toward aggregate totals.
-  A zero-byte write leaves recovery pending and adds no timing sample.
+The last two cases repeat cycles. `inputs_long` writes only the polarity,
+`outputs_long` also drives all pins. Each cycle writes settings that differ from those
+after power on and compares all of them afterwards, so it finds a restart of the chip
+alone. `--soak-cycles <N>` or `--soak-seconds <S>` makes them longer, each up to 7 days.
+The number of cycles is fixed before the start from the slowest allowed cycle, 2 s and
+4 s, so a fast board ends earlier. The first bad answer ends the soak.
 
-### Default command sequence
+### On this PC
 
-<!-- HIL_COMMAND_SEQUENCE_START -->
-- `version`
-- `help`
-- `scan`
-- `probe`
-- `settings`
-- `read`
-- `outputs`
-- `config`
-- `polarity`
-- `dump`
-- `pins`
-- `health`
-- `stress 10`
-- `health`
-<!-- HIL_COMMAND_SEQUENCE_END -->
-
-For a bounded eight-hour soak on a stable serial channel:
-
-```text
-python tools/run_i2c_hil.py --port <PORT> --soak-duration-s 28800 --soak-command-mix read,outputs,config,polarity,health,probe --report hil_logs/hil-validation-<TARGET>-YYYYMMDD.md
-```
-
-The runner writes Markdown and JSON summaries with bounded evidence.
-A serial failure, timeout or response requiring review yields exit code 1.
-Exit code 0 also covers dry runs, skipped steps and outstanding manual
-checks. Read both the step results and the overall verdict. Manual rows
-remain `OPERATOR_CHECK_REQUIRED`, so even a clean serial run still reports
-`OPERATOR_REVIEW_REQUIRED`. Record new reviewed evidence here and update
-the relevant gates.
+`python tools/test_pca9555_plan.py` runs the same plan against the console with a model
+of the chip, on good boards, with one fault each that must not pass, and stopped in the
+middle. CI runs it too. With `--program <FILE>` it only builds this console, which
+the runner takes with its own `--program <FILE>`. This is no hardware evidence.
 
 ## Open Gates
 
 | Gate | Required evidence | Status |
 | --- | --- | --- |
-| Native ESP-IDF interactive console | ESP32-S2 and ESP32-S3 runs recording the board, commit, ESP-IDF version, and sdkconfig-selected primary console; typed `help` and `version` commands accepted, no repeated prompt while idle, and correct input/output line endings on that console | OPEN — no native ESP-IDF board was flashed or tested; Arduino HIL and CI builds do not establish console runtime behavior |
-| Address, POR, and pin map | Intended addresses `0x20`-`0x27`; true-POR writable defaults; released/high and pulled-low observations for all 16 inputs | PARTIAL — `0x20` ACK/read evidence only |
-| Output safety | Current-limited all-pin output observations, masked writes, and logic-analyzer proof that latches are preloaded before direction changes | PARTIAL — API/readback and sweep/walk only |
-| Polarity and INT | Polarity observations; Port 0, Port 1, and both-port INT assertion/clear captures; application re-read/debounce behavior | PARTIAL — register/read stress only |
-| Errata cleanup | I2C decode proving the nonzero pointer park follows input reads without another target transaction interleaving | PARTIAL — 15M successful cleanups, no analyzer capture |
-| Fault and reconciliation | Wrong address, disconnect/reconnect, cancellation/timeout cleanup, ambiguous write, PCA9555-only brownout, and caller-owned complete-image apply/verify | PARTIAL — native transport injection, S3 fail-closed CLI guards, and HIL complete-image recovery only |
-| Bus speeds and sharing | 100 kHz and 400 kHz runs plus a long soak with another active target through the real bus owner | PARTIAL — 400 kHz single-target S3 command/stress evidence only |
-| Review package | Setup record, wiring evidence, concise runner summary, analyzer captures, reset/uptime telemetry, and reviewer sign-off | PARTIAL — concise runner summaries only |
+| Console on a board | A full run with PASS for ESP32-S2 and ESP32-S3, with Arduino and with ESP-IDF, stored in `docs/hil/` | OPEN: the present console has not run on a board. Builds and the PC test do not show how the serial port behaves |
+| Address, POR, and pin map | Intended addresses `0x20`-`0x27`; settings after a true power on, with `por` and `config`; released/high and pulled-low observations for all 16 inputs | PARTIAL: `0x20` answer and reads only |
+| Output safety | Current-limited observations of all outputs, and logic-analyzer proof that latches are written before direction changes | PARTIAL: read-back, `sweep` and `walk` only |
+| Polarity and INT | Polarity observations; INT assertion and clear captures for Port 0, Port 1 and both; re-read and debounce in the application | PARTIAL: register reads only |
+| Errata cleanup | I2C decode proving that the nonzero pointer follows input reads without another transfer in between | PARTIAL: 15M successful cleanups, no analyzer capture |
+| Fault and reconciliation | Wrong address, disconnect and reconnect, cancel and timeout, lost write, restart of the PCA9555 alone, and a complete image written by the application | PARTIAL: PC tests only, and the image on a board with the old runner |
+| Bus speeds and sharing | 100 kHz and 380 kHz runs and a long soak with another active device on the bus | PARTIAL: 400 kHz with one device on ESP32-S3 only |
+| Review package | Record of the setup, wiring evidence, results, analyzer captures and reviewer sign-off | PARTIAL: short summaries only |
+
+Two checks need a hand but no instrument:
+
+1. Restart of the chip alone: `drive 0x0001 0 confirm`, switch the supply of the
+   PCA9555 off and on again, then `out pin 1 low confirm`. It must say `VERIFY_MISMATCH`
+   and `effect=none`, and `config` must show 0xffff, 0x0000, 0xffff.
+2. Restart of the ESP32 alone: `drive 0x0001 0 confirm`, press reset. P00 must stay low,
+   and `config` must show the same as before.
 
 Do not claim production-grade, field-proven, or fully hardware-validated status
 until every applicable row is complete and reviewed.

@@ -447,7 +447,7 @@ says how to start it and shows a first session. Pins, address and the safe state
 of your board stand in `examples/common/BoardConfig.h`.
 
 The console is a diagnostic tool, not a production bus manager. It owns the bus
-alone. The start frees the bus, reads the settings of the chip and writes nothing.
+alone. The start frees the bus, shows the settings of the chip and writes nothing.
 
 Commands that can switch something outside need the last word `confirm`.
 `release` makes all pins inputs, never asks and works in every state. `wreg`

@@ -1,6 +1,9 @@
 [I] library=PCA9555 lib_version=3.0.3
 [I] commit=0123456789abcdef0123456789abcdef01234567 clean=yes
 [I] framework=pc fw_version=1 target=host board=a1b2c3 start_writes=none
+  outputs: 0xffff
+  polarity: 0x0000
+  directions: 0xffff
 [I] init: OK (0), detail=0, effect=none
 > help
 === PCA9555 CLI Help ===
@@ -122,6 +125,7 @@
   job: none
 [I] status: OK (0), detail=0, effect=none
 > config
+  chip at: 0x20
   outputs: 0xffff
   polarity: 0x0000
   directions: 0xffff
@@ -255,6 +259,7 @@
 > park
 [I] park: OK (0), detail=0, effect=none
 > config
+  chip at: 0x20
   outputs: 0xff00
   polarity: 0x0000
   directions: 0xf000
@@ -390,6 +395,9 @@
   job: none
 [I] status: OK (0), detail=0, effect=none
 > init
+  outputs: 0x0000
+  polarity: 0x0000
+  directions: 0xff00
 [I] init: OK (0), detail=0, effect=none
 > selftest confirm
 [I] selftest: accepted, limit_ms=30000, cancel stops it
@@ -454,6 +462,9 @@
   job: none
 [I] status: OK (0), detail=0, effect=none
 > init
+  outputs: 0xffff
+  polarity: 0x0000
+  directions: 0xffff
 [I] init: OK (0), detail=0, effect=none
 > unbind
 [I] unbind: OK (0), detail=0, effect=none
@@ -490,6 +501,9 @@
   used: none
 [I] addr: OK (0), detail=0, effect=none
 > init
+  outputs: 0xffff
+  polarity: 0x0000
+  directions: 0xffff
 [I] init: OK (0), detail=0, effect=none
 > probe
   answers at: 0x20
@@ -510,7 +524,7 @@
   failures in a row: 0
   total_failed: 0
   total_ok: 6
-  last good transfer at: 5980 ms
+  last good transfer at: 5992 ms
   last failed transfer at: 0 ms
   last_error: OK
   last_detail: 0

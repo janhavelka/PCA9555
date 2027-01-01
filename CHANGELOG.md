@@ -26,10 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   5.5.5 and 6.1. Older versions can wait without a limit for a free bus after a
   NACK, so a transport callback could hang. Projects on ESP-IDF 5.4 to 5.5.4 stay
   on PCA9555 3.0.3.
-- A setting that differs from its last known value now ends the trust in all three
-  pairs, not only in its own. The chip may have restarted, so the others are lost
-  too. Cached updates of every pair then answer `SHADOW_INVALID`. Apply or verify
-  an image to go on.
+- A setting that differs from the value written or read last now ends the trust in
+  all three pairs, not only in its own. The chip may have restarted, so the others
+  are lost too. Cached updates of every pair then answer `SHADOW_INVALID`. Apply or
+  verify an image to go on.
 - A write that may have reached the chip ends the validity of the stored inputs and
   of the stored value of its pair in `lastObservedState()`.
 

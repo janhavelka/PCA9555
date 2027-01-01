@@ -71,8 +71,9 @@ If all pins will be inputs, it writes only the direction pair.
   single byte updates that byte in `ObservedState` and clears the pair's
   validity bit. Reading both bytes successfully sets that bit.
 - Ordinary reads never establish the protocol shadow used for cached updates.
-  A read that differs from the last known value ends the trust in all three
-  writable pairs, because the chip may have restarted.
+  A read that differs from the last value written or read ends the trust in all
+  three writable pairs, because the chip may have restarted. This holds for each
+  single register. `readSelectedRegister()` compares nothing.
 - `writeRegister()` and `writeRegisters()` accept only Output or Polarity
   registers (`0x02` through `0x05`). Input registers are read-only. Direct
   Configuration writes would bypass the preload rule and return `UNSUPPORTED`.

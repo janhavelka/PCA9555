@@ -388,14 +388,17 @@ Pointer park         S W A 02 A P
 - A data burst alternates between the two registers in the selected pair,
   starting at either port. The chip specifies no byte-count limit. Selecting
   a different pair requires a new command. The library uses one or two data
-  bytes per transfer.
+  bytes per transfer, and up to 64 in `writeOutputSequence()`,
+  `readInputSequenceBlocking()` and `readSelectedRegister()`.
 - The output change follows the ACK clock for each byte. Reading the
   inputs also samples the ports separately. Account for the setup, hold and
   output-valid limits above when correlating pin changes with a bus trace.
 - A subsequent read can use the stored selector. A repeated START during
   a read can change that selector to the register being accessed. For
   instance, a read starting at Port 1 can leave Port 0 selected if restarted
-  during Port 0. The driver selects the starting register explicitly.
+  during Port 0. TI does not describe the selector after a read that ends with
+  STOP. The driver selects the starting register explicitly. Only
+  `readSelectedRegister()` relies on the stored selector.
 - TI shows STOP terminating transfers and describes the last acknowledged
   data in Figures 8-11 and 8-12. For a normal read the controller ACKs
   each intermediate byte and NACKs the final byte.

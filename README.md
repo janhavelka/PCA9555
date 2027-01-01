@@ -402,7 +402,7 @@ compares both tables with the code.
 | §8.3.2 | Pin as input or output | `setDirection()`, `setPinDirection()`, `configureOutputs()`, `configureInputBits()`, `configureOutputBits()`, `setPortConfiguration()`, `startApplyImage()` |
 | §8.4.1 | Interrupt output INT | No call: INT has no register. The application watches the line. |
 | §8.4.1 | Clear an interrupt by reading the port | `clearInterrupts()`, `readInputsAndClearInterrupt()`, `readInputs()`, `readInput()`, `readPin()`, `startReadInputs()` |
-| §8.4.1.1 | Interrupt erratum, command byte other than 00h after a read | `applyInterruptErrataWorkaround()`, done by every input read |
+| §8.4.1.1 | Interrupt erratum, command byte other than 00h after a read | `applyInterruptErrataWorkaround()`, done by every input read except `readSelectedRegister()` |
 | §8.5.1 | General call | No call: the chip does not answer it. |
 | §8.5.2.1 | Eight addresses | `bind()`, `begin()`, `isValidAddress()` |
 | §8.5.2.2 | Command byte for eight registers | `readRegister()`, `writeRegister()` |

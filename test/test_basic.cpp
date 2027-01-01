@@ -23,7 +23,7 @@ struct PCA9555TestAccess {
     TEST_ASSERT_EQUAL_HEX16(before.outputs, device._shadow.outputs);
     TEST_ASSERT_EQUAL_HEX16(before.polarity, device._shadow.polarity);
     TEST_ASSERT_EQUAL_HEX16(before.directions, device._shadow.directions);
-    TEST_ASSERT_EQUAL_HEX16(0U, device._shadowValue(pair));
+    TEST_ASSERT_EQUAL_HEX8(0U, device._knownRegs);
 
     device._recordPairObservation(pair, 0x1234U, 100U);
     TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device._observed.validPairs);
@@ -3132,7 +3132,7 @@ void test_each_changed_pair_is_reported_after_the_trust_has_ended() {
     TEST_ASSERT_EQUAL_HEX8(PAIR_ALL_WRITABLE, device.lastObservedState().mismatchPairs);
   }
   {
-    // A one-port write is no known pair, so the next read is no contradiction.
+    // The driver knows its own one-port write, so the next read is no contradiction.
     FakeBus bus;
     PCA9555::PCA9555 device;
     bindAndApply(device, bus, image());
@@ -3143,6 +3143,98 @@ void test_each_changed_pair_is_reported_after_the_trust_has_ended() {
     TEST_ASSERT_TRUE(device.readOutputs(data).ok());
     TEST_ASSERT_EQUAL_HEX16(0xA511U, data.combined());
     TEST_ASSERT_EQUAL_HEX8(PAIR_DIRECTIONS, device.lastObservedState().mismatchPairs);
+  }
+}
+
+// Trust in latches and directions, but the other polarity port was never written.
+// Each way to learn a polarity value must be a basis for the next read.
+void test_a_value_that_was_only_read_is_compared_with_the_next_read() {
+  using Call = Status (*)(PCA9555::PCA9555&);
+  static constexpr Call READS[] = {
+      [](PCA9555::PCA9555& d) { PortData data; return d.getPolarity(data); },
+      [](PCA9555::PCA9555& d) { uint8_t value = 0U; return d.readRegister(0x04U, value); },
+      [](PCA9555::PCA9555& d) { uint8_t value = 0U; return d.getPortPolarity(Port::PORT_0, value); },
+      [](PCA9555::PCA9555& d) { bool on = false; return d.getPinPolarity(Pin::P02, on); },
+      [](PCA9555::PCA9555& d) { ObservedState all; return d.readObservedState(all); }};
+  static constexpr Call LEARNS[] = {
+      READS[0], READS[1],
+      [](PCA9555::PCA9555& d) { return d.setPortPolarity(Port::PORT_0, 0x04U); },
+      [](PCA9555::PCA9555& d) { return d.writeRegister(0x04U, 0x04U); }};
+  for (const Call learn : LEARNS) {
+    for (const Call read : READS) {
+      FakeBus bus;
+      PCA9555::PCA9555 device;
+      TEST_ASSERT_TRUE(device.bind(makeConfig(bus)).ok());
+      TEST_ASSERT_TRUE(device.writeOutputs(PortData{0xFCU, 0xFFU}).ok());
+      TEST_ASSERT_TRUE(device.setConfiguration(PortData{0xFCU, 0xFFU}).ok());
+      bus.regs[4] = 0x04U;
+      TEST_ASSERT_TRUE(learn(device).ok());
+      TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.lastObservedState().mismatchPairs);
+      TEST_ASSERT_EQUAL_HEX8(PAIR_OUTPUTS | PAIR_DIRECTIONS, device.shadowValidPairs());
+
+      fakePowerCycle(bus);
+      TEST_ASSERT_TRUE(read(device).ok());
+      TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.shadowValidPairs());
+      clearTransactions(bus);
+      // The driver must not drive P00 again with its old value.
+      TEST_ASSERT_TRUE(device.configureInputBits(0x0002U).is(Err::SHADOW_INVALID));
+      TEST_ASSERT_EQUAL_UINT(0U, bus.transactionCount);
+    }
+  }
+
+  // Port 1 alone has changed, after a read of both ports and after a raw write of port 0.
+  for (const Call learn : {LEARNS[0], LEARNS[3]}) {
+    FakeBus bus;
+    PCA9555::PCA9555 device;
+    TEST_ASSERT_TRUE(device.bind(makeConfig(bus)).ok());
+    bus.regs[5] = 0x80U;
+    if (learn == LEARNS[3]) {
+      TEST_ASSERT_TRUE(device.setPolarity(PortData{0x00U, 0x80U}).ok());
+    }
+    TEST_ASSERT_TRUE(learn(device).ok());
+    TEST_ASSERT_TRUE(device.writeOutputs(PortData{}).ok());
+    bus.regs[5] = 0x00U;
+    bool inverted = false;
+    TEST_ASSERT_TRUE(device.getPinPolarity(Pin::P10, inverted).ok());
+    TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.shadowValidPairs());
+  }
+}
+
+// The way back that the table of writing calls in the header describes.
+void test_saved_settings_undo_a_change() {
+  using Call = Status (*)(PCA9555::PCA9555&);
+  static constexpr Call CHANGES[] = {
+      [](PCA9555::PCA9555& d) { return d.configureOutputs(0x0101U, 0x0100U); },
+      [](PCA9555::PCA9555& d) { return d.configureOutputs(0x0101U, 0x0001U); },
+      [](PCA9555::PCA9555& d) { return d.configureInputBits(0x0101U); },
+      [](PCA9555::PCA9555& d) { return d.toggleOutputBits(0x0101U); },
+      [](PCA9555::PCA9555& d) { return d.setInvertBits(0x0303U); },
+      [](PCA9555::PCA9555& d) { return d.writeRegister(0x02U, 0x55U); }};
+  for (const Call change : CHANGES) {
+    for (unsigned start = 0U; start < 4U; ++start) {
+      const uint16_t latches = (start & 1U) != 0U ? 0xA5A5U : 0xA4A4U;
+      const uint16_t directions = (start & 2U) != 0U ? 0xF0F1U : 0xF0F0U;
+      FakeBus bus;
+      PCA9555::PCA9555 device;
+      bindAndApply(device, bus, image(latches, 0x0102U, directions));
+      ObservedState saved;
+      TEST_ASSERT_TRUE(device.readObservedState(saved).ok());
+      TEST_ASSERT_TRUE(change(device).ok());
+
+      Status released = device.configureInputBits(saved.registers.directions);
+      if (released.is(Err::SHADOW_INVALID)) {  // After the raw write of one port.
+        released = device.setConfiguration(PortData::fromCombined(0xFFFFU));
+      }
+      TEST_ASSERT_TRUE(released.ok());
+      TEST_ASSERT_EQUAL_HEX8(directions & 0xFFU, bus.regs[6] & directions & 0xFFU);
+      (void)applyImage(device, bus, saved.registers, 28U, 200U);
+      TEST_ASSERT_EQUAL_HEX8(latches & 0xFFU, bus.regs[2]);
+      TEST_ASSERT_EQUAL_HEX8(latches >> 8U, bus.regs[3]);
+      TEST_ASSERT_EQUAL_HEX8(0x02U, bus.regs[4]);
+      TEST_ASSERT_EQUAL_HEX8(0x01U, bus.regs[5]);
+      TEST_ASSERT_EQUAL_HEX8(directions & 0xFFU, bus.regs[6]);
+      TEST_ASSERT_EQUAL_HEX8(directions >> 8U, bus.regs[7]);
+    }
   }
 }
 
@@ -3161,6 +3253,11 @@ void test_writes_drop_values_read_before_them() {
        0x04U, PAIR_INPUTS | PAIR_POLARITY},
       {[](PCA9555::PCA9555& d) { return d.writeRegister(0x05U, 0xFFU); },
        0x05U, PAIR_INPUTS | PAIR_POLARITY},
+      {[](PCA9555::PCA9555& d) {
+         const uint8_t bytes[2] = {0x12U, 0x34U};
+         return d.writeRegisters(0x03U, bytes, 2U);
+       },
+       0x03U, PAIR_INPUTS | PAIR_OUTPUTS},
       {[](PCA9555::PCA9555& d) { return d.setConfiguration(PortData{0xFFU, 0xFFU}); },
        0x06U, PAIR_INPUTS | PAIR_DIRECTIONS}};
   for (const Write& write : WRITES) {
@@ -3173,6 +3270,7 @@ void test_writes_drop_values_read_before_them() {
                   WriteEffect::NOT_ATTEMPTED, 0U);
     TEST_ASSERT_TRUE(write.run(device).is(Err::I2C_NACK_ADDR));
     TEST_ASSERT_EQUAL_HEX8(PAIR_ALL, device.lastObservedState().validPairs);
+    TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.uncertainPairs());
 
     TEST_ASSERT_TRUE(write.run(device).ok());
     TEST_ASSERT_EQUAL_HEX8(PAIR_ALL & ~write.lost, device.lastObservedState().validPairs);
@@ -3407,7 +3505,10 @@ struct LongBus {
   size_t txLen = 0;
   size_t rxLen = 0;
   uint32_t transfers = 0;
-  TransportCode code = TransportCode::OK;
+  TransportCode code = TransportCode::OK;      // Of the long transfer.
+  WriteEffect effect = WriteEffect::MAY_HAVE_COMMITTED;
+  TransportCode parkCode = TransportCode::OK;  // Of a command byte alone.
+  uint8_t readReg = 0xFF;                      // Command byte of the long read.
   uint8_t pointer = 0;
   uint8_t selected[8] = {0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87};
 };
@@ -3417,38 +3518,42 @@ TransportResult longWrite(uint8_t, const uint8_t* data, size_t len, uint32_t, vo
   ++bus.transfers;
   if (len == 1U) {  // Command byte only. Keep the long transfer before it.
     bus.pointer = data[0];
-    return TransportResult::Ok(1U, 0U);
+    return bus.parkCode == TransportCode::OK
+               ? TransportResult::Ok(1U, 0U)
+               : TransportResult::Error(bus.parkCode, -84, WriteEffect::NOT_ATTEMPTED);
   }
   copyBytes(bus.tx, sizeof(bus.tx), data, len);
   bus.txLen = len;
   return bus.code == TransportCode::OK
              ? TransportResult::Ok(len, 0U)
-             : TransportResult::Error(bus.code, -81, WriteEffect::MAY_HAVE_COMMITTED, 5U);
+             : TransportResult::Error(bus.code, -81, bus.effect,
+                                      bus.effect == WriteEffect::NOT_ATTEMPTED ? 0U : 5U);
 }
 
-// Each input byte counts up, so every sample is different.
+// Port 0 counts up from 0x00 and port 1 from 0x80, so every byte is different.
 TransportResult longWriteRead(uint8_t, const uint8_t* tx, size_t txLen, uint8_t* rx,
                               size_t rxLen, uint32_t, void* user) {
   LongBus& bus = *static_cast<LongBus*>(user);
   ++bus.transfers;
-  bus.pointer = tx[0];
+  bus.pointer = bus.readReg = tx[0];
   bus.rxLen = rxLen;
-  for (size_t i = 0U; i < rxLen; ++i) rx[i] = static_cast<uint8_t>(i + 1U);
-  return bus.code == TransportCode::OK
-             ? TransportResult::Ok(txLen, rxLen)
+  for (size_t i = 0U; i < rxLen; ++i) {
+    rx[i] = static_cast<uint8_t>((((tx[0] + i) & 1U) != 0U ? 0x80U : 0U) + i / 2U);
+  }
+  if (bus.code == TransportCode::OK) return TransportResult::Ok(txLen, rxLen);
+  return bus.effect == WriteEffect::NOT_ATTEMPTED
+             ? TransportResult::Error(bus.code, -82, WriteEffect::NOT_ATTEMPTED)
              : TransportResult::Error(bus.code, -82, WriteEffect::COMMITTED, 1U, 3U);
 }
 
-// TI SCPS131J, 8.5.2.4.2: the next read starts at the register read last.
+// Starts at the selected register and alternates between the two of the pair.
 TransportResult selectedRead(uint8_t address, uint8_t* rx, size_t rxLen, uint32_t,
                              void* user) {
   LongBus& bus = *static_cast<LongBus*>(user);
   ++bus.transfers;
+  bus.rxLen = rxLen;
   TEST_ASSERT_EQUAL_HEX8(0x27U, address);
-  for (size_t i = 0U; i < rxLen; ++i) {
-    if (i != 0U) bus.pointer ^= 1U;
-    rx[i] = bus.selected[bus.pointer];
-  }
+  for (size_t i = 0U; i < rxLen; ++i) rx[i] = bus.selected[bus.pointer ^ (i & 1U)];
   return bus.code == TransportCode::OK
              ? TransportResult::Ok(0U, rxLen)
              : TransportResult::Error(bus.code, -83, WriteEffect::NOT_APPLICABLE, 0U, 1U);
@@ -3499,7 +3604,14 @@ void test_output_sequence_is_one_transfer_and_keeps_the_last_pair() {
     TEST_ASSERT_EQUAL_HEX8(values[count - 1U].port1 | 0x80U, bus.tx[2]);
   }
 
+  // A proven rejection changes nothing, an unclear failure ends the trust.
+  bus.code = TransportCode::NACK_ADDRESS;
+  bus.effect = WriteEffect::NOT_ATTEMPTED;
+  TEST_ASSERT_TRUE(device.writeOutputSequence(values, 3U).is(Err::I2C_NACK_ADDR));
+  TEST_ASSERT_EQUAL_HEX8(PAIR_OUTPUTS, device.shadowValidPairs());
+  TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.uncertainPairs());
   bus.code = TransportCode::TIMEOUT;
+  bus.effect = WriteEffect::MAY_HAVE_COMMITTED;
   TEST_ASSERT_TRUE(device.writeOutputSequence(values, 3U).is(Err::I2C_TIMEOUT));
   TEST_ASSERT_EQUAL_HEX8(PAIR_OUTPUTS, device.uncertainPairs());
   TEST_ASSERT_TRUE(device.writePin(Pin::P00, true).is(Err::STATE_UNCERTAIN));
@@ -3508,7 +3620,8 @@ void test_output_sequence_is_one_transfer_and_keeps_the_last_pair() {
 void test_input_sequence_is_one_read_and_one_pointer_park() {
   LongBus bus;
   PCA9555::PCA9555 device;
-  PortData samples[MAX_SEQUENCE_PAIRS] = {};
+  PortData samples[MAX_SEQUENCE_PAIRS + 1U] = {};
+  samples[MAX_SEQUENCE_PAIRS] = PortData{0xA5U, 0x5AU};
   TEST_ASSERT_TRUE(device.readInputSequenceBlocking(samples, 1U).is(Err::NOT_INITIALIZED));
   TEST_ASSERT_TRUE(device.bind(longConfig(bus)).ok());
   TEST_ASSERT_TRUE(device.readInputSequenceBlocking(nullptr, 1U).is(Err::INVALID_PARAM));
@@ -3521,18 +3634,38 @@ void test_input_sequence_is_one_read_and_one_pointer_park() {
 
   TEST_ASSERT_TRUE(device.readInputSequenceBlocking(samples, 32U).ok());
   TEST_ASSERT_EQUAL_UINT32(2U, bus.transfers);
+  TEST_ASSERT_EQUAL_HEX8(0x00U, bus.readReg);
   TEST_ASSERT_EQUAL_UINT(64U, bus.rxLen);
   TEST_ASSERT_EQUAL_HEX8(0x02U, bus.pointer);
   for (size_t i = 0U; i < 32U; ++i) {
-    TEST_ASSERT_EQUAL_HEX8(2U * i + 1U, samples[i].port0);
-    TEST_ASSERT_EQUAL_HEX8(2U * i + 2U, samples[i].port1);
+    TEST_ASSERT_EQUAL_HEX8(i, samples[i].port0);
+    TEST_ASSERT_EQUAL_HEX8(0x80U + i, samples[i].port1);
   }
+  TEST_ASSERT_EQUAL_HEX16(0x5AA5U, samples[32].combined());
   TEST_ASSERT_TRUE(device.lastObservedState().valid(PAIR_INPUTS));
-  TEST_ASSERT_EQUAL_HEX16(0x403FU, device.lastObservedState().inputs);
+  TEST_ASSERT_EQUAL_HEX16(0x9F1FU, device.lastObservedState().inputs);
+
+  // The read is good and only the park fails: the values stay.
+  bus.parkCode = TransportCode::TIMEOUT;
+  const Status notParked = device.readInputSequenceBlocking(samples, 2U);
+  TEST_ASSERT_TRUE(notParked.is(Err::I2C_TIMEOUT));
+  TEST_ASSERT_EQUAL_INT32(-84, notParked.detail);
+  TEST_ASSERT_EQUAL_HEX16(0x8101U, samples[1].combined());
+  TEST_ASSERT_EQUAL_HEX16(0x8101U, device.lastObservedState().inputs);
+  bus.parkCode = TransportCode::OK;
+
+  // No command byte reached the chip, so there is nothing to park.
+  samples[0] = PortData{0xA5U, 0x5AU};
+  bus.transfers = 0U;
+  bus.code = TransportCode::NACK_ADDRESS;
+  bus.effect = WriteEffect::NOT_ATTEMPTED;
+  TEST_ASSERT_TRUE(device.readInputSequenceBlocking(samples, 4U).is(Err::I2C_NACK_ADDR));
+  TEST_ASSERT_EQUAL_HEX16(0x5AA5U, samples[0].combined());
+  TEST_ASSERT_EQUAL_UINT32(1U, bus.transfers);
 
   bus.code = TransportCode::BUS_ERROR;
+  bus.effect = WriteEffect::COMMITTED;
   bus.transfers = 0U;
-  samples[0] = PortData{0xA5U, 0x5AU};
   const Status failed = device.readInputSequenceBlocking(samples, 4U);
   TEST_ASSERT_TRUE(failed.is(Err::I2C_BUS));
   TEST_ASSERT_EQUAL_INT32(-82, failed.detail);
@@ -3545,13 +3678,14 @@ void test_input_sequence_is_one_read_and_one_pointer_park() {
 void test_selected_register_is_read_without_a_command_byte() {
   LongBus bus;
   PCA9555::PCA9555 device;
-  uint8_t data[65] = {0xEEU, 0xEEU};
+  uint8_t data[66] = {0xEEU, 0xEEU};
   TEST_ASSERT_TRUE(device.selectRegister(0x00U).is(Err::NOT_INITIALIZED));
   TEST_ASSERT_TRUE(device.readSelectedRegister(data, 1U).is(Err::NOT_INITIALIZED));
   Config config = longConfig(bus);
   config.i2cRead = nullptr;
   TEST_ASSERT_TRUE(device.bind(config).ok());
   TEST_ASSERT_TRUE(device.readSelectedRegister(data, 1U).is(Err::UNSUPPORTED));
+  TEST_ASSERT_EQUAL_UINT32(0U, device.totalSuccess() + device.totalFailures());
   TEST_ASSERT_TRUE(device.bind(longConfig(bus)).ok());
   TEST_ASSERT_TRUE(device.selectRegister(0x08U).is(Err::INVALID_PARAM));
   TEST_ASSERT_TRUE(device.readSelectedRegister(nullptr, 1U).is(Err::INVALID_PARAM));
@@ -3567,14 +3701,24 @@ void test_selected_register_is_read_without_a_command_byte() {
     TEST_ASSERT_TRUE(device.selectRegister(reg).ok());
     TEST_ASSERT_TRUE(device.readSelectedRegister(data, 1U).ok());
     TEST_ASSERT_EQUAL_HEX8(bus.selected[reg], data[0]);
-    TEST_ASSERT_TRUE(device.readSelectedRegister(data, 1U).ok());
-    TEST_ASSERT_EQUAL_HEX8(bus.selected[reg], data[0]);
   }
   TEST_ASSERT_EQUAL_HEX8(0xEEU, data[1]);
-  TEST_ASSERT_EQUAL_UINT32(24U, bus.transfers);
-  TEST_ASSERT_EQUAL_UINT32(24U, device.totalSuccess());
+  TEST_ASSERT_EQUAL_UINT32(16U, bus.transfers);
+  TEST_ASSERT_EQUAL_UINT32(16U, device.totalSuccess());
   TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.lastObservedState().validPairs);
   TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.shadowValidPairs());
+
+  static constexpr size_t LENGTHS[] = {2U, 64U};
+  for (const size_t len : LENGTHS) {
+    data[len] = 0xEEU;
+    TEST_ASSERT_TRUE(device.selectRegister(0x01U).ok());
+    TEST_ASSERT_TRUE(device.readSelectedRegister(data, len).ok());
+    TEST_ASSERT_EQUAL_UINT(len, bus.rxLen);
+    for (size_t i = 0U; i < len; ++i) {
+      TEST_ASSERT_EQUAL_HEX8((i & 1U) != 0U ? 0x10U : 0x21U, data[i]);
+    }
+    TEST_ASSERT_EQUAL_HEX8(0xEEU, data[len]);
+  }
 
   bus.code = TransportCode::NACK_ADDRESS;
   data[0] = 0x3CU;
@@ -3709,6 +3853,8 @@ int main() {
   RUN_TEST(test_invalidate_device_state_sends_nothing_and_drops_all_trust);
   RUN_TEST(test_restart_seen_late_in_a_verify_ends_trust_in_earlier_pairs);
   RUN_TEST(test_each_changed_pair_is_reported_after_the_trust_has_ended);
+  RUN_TEST(test_a_value_that_was_only_read_is_compared_with_the_next_read);
+  RUN_TEST(test_saved_settings_undo_a_change);
   RUN_TEST(test_writes_drop_values_read_before_them);
   RUN_TEST(test_pointer_park_is_the_literal_byte_02h);
   RUN_TEST(test_failed_read_and_park_return_the_read_error_and_keep_the_park_error);

@@ -259,17 +259,19 @@ Public API (readInputs, writeOutputs, etc.)
 Register helpers (readRegs, writeRegs)
     ↓
 TRACKED wrappers (_i2cWriteReadTracked, _i2cWriteTracked,
-                  _i2cWriteCleanupTracked)
+                  _i2cWriteCleanupTracked, _i2cReadTracked)
     ↓  <- _updateHealth() called here ONLY
 RAW wrappers (_i2cWriteReadRaw, _i2cWriteRaw)
     ↓
-Transport callbacks (Config::i2cWrite, i2cWriteRead)
+Transport callbacks (Config::i2cWrite, i2cWriteRead, optional i2cRead)
 ```
 
 **Rules:**
 - Public API methods NEVER call `_updateHealth()` directly
 - `readRegs()`/`writeRegs()` use TRACKED wrappers -> health updated automatically
 - `probe()` uses RAW wrappers -> no health tracking (diagnostic only)
+- `_i2cReadTracked()` calls its callback itself. Only `readSelectedRegister()`
+  uses it, so there is no raw variant
 - `_parkPointer()` uses the cleanup-tracked write wrapper -> failures update
   health, successes do not
 - There is no library bus-recovery API. Explicit register-image verification

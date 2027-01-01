@@ -44,6 +44,18 @@ uint8_t pairForRegister(uint8_t reg) {
   }
 }
 
+// Port 0 register of a writable pair.
+constexpr uint8_t firstRegister(uint8_t pair) {
+  return pair == PAIR_OUTPUTS    ? cmd::REG_OUTPUT_PORT_0
+         : pair == PAIR_POLARITY ? cmd::REG_POLARITY_INV_0
+                                 : cmd::REG_CONFIG_PORT_0;
+}
+
+// Both registers of a writable pair, one bit for each register number.
+constexpr uint8_t registersOf(uint8_t pair) {
+  return static_cast<uint8_t>(3U << firstRegister(pair));
+}
+
 constexpr uint8_t portRegister(uint8_t baseReg, Port port) {
   return static_cast<uint8_t>(baseReg + static_cast<uint8_t>(port));
 }
@@ -97,7 +109,7 @@ Status PCA9555::bind(const Config& config) {
   _totalSuccess = 0;
   _shadow = RegisterImage{};
   _shadowValidPairs = PAIR_NONE;
-  _comparablePairs = PAIR_NONE;
+  _knownRegs = 0U;
   _uncertainPairs = PAIR_NONE;
   _observed = ObservedState{};
   _lastWriteEffect = WriteEffect::NOT_APPLICABLE;
@@ -118,7 +130,7 @@ Status PCA9555::detach() {
   _bound = false;
   _driverState = DriverState::UNINIT;
   _shadowValidPairs = PAIR_NONE;
-  _comparablePairs = PAIR_NONE;
+  _knownRegs = 0U;
   _uncertainPairs = PAIR_NONE;
   _observed = ObservedState{};
   return Status::Ok();
@@ -129,7 +141,7 @@ Status PCA9555::invalidateDeviceState() {
   if (!bound.ok()) return bound;
   if (_operation.active) return busy(BusyDetail::OPERATION_ACTIVE, "operation active");
   _shadowValidPairs = PAIR_NONE;
-  _comparablePairs = PAIR_NONE;
+  _knownRegs = 0U;
   _observed.validPairs = PAIR_NONE;
   _observed.mismatchPairs = PAIR_NONE;
   return Status::Ok();
@@ -265,6 +277,13 @@ Status PCA9555::_i2cWriteReadTracked(const uint8_t* txBuf, size_t txLen,
       _i2cWriteReadRaw(txBuf, txLen, rxBuf, rxLen, commandEffect));
 }
 
+Status PCA9555::_i2cReadTracked(uint8_t* rxBuf, size_t rxLen) {
+  const TransportResult result = _config.i2cRead(
+      _config.i2cAddress, rxBuf, rxLen, _config.i2cTimeoutMs, _config.i2cUser);
+  WriteEffect effect = WriteEffect::NOT_APPLICABLE;
+  return _updateHealth(_mapTransportResult(result, 0U, rxLen, false, effect));
+}
+
 Status PCA9555::_i2cWriteTracked(const uint8_t* buf, size_t len,
                                  WriteEffect& effect) {
   return _updateHealth(_i2cWriteRaw(buf, len, effect));
@@ -288,7 +307,7 @@ void PCA9555::_establishShadowPair(uint8_t pair, uint16_t value) {
   if (pair == PAIR_POLARITY) _shadow.polarity = value;
   if (pair == PAIR_DIRECTIONS) _shadow.directions = value;
   _shadowValidPairs = static_cast<uint8_t>(_shadowValidPairs | pair);
-  _comparablePairs = static_cast<uint8_t>(_comparablePairs | pair);
+  _knownRegs = static_cast<uint8_t>(_knownRegs | registersOf(pair));
   _uncertainPairs = static_cast<uint8_t>(_uncertainPairs & ~pair);
   _observed.uncertainPairs = _uncertainPairs;
   // Re-establishing a pair supersedes any earlier readback contradiction, so a
@@ -296,20 +315,22 @@ void PCA9555::_establishShadowPair(uint8_t pair, uint16_t value) {
   _observed.mismatchPairs = static_cast<uint8_t>(_observed.mismatchPairs & ~pair);
 }
 
-uint16_t PCA9555::_shadowValue(uint8_t pair) const {
-  if (!singleWritablePair(pair)) return 0U;
-  if (pair == PAIR_OUTPUTS) return _shadow.outputs;
-  if (pair == PAIR_POLARITY) return _shadow.polarity;
-  if (pair == PAIR_DIRECTIONS) return _shadow.directions;
-  return 0U;
-}
-
-void PCA9555::_recordMismatch(uint8_t pair) {
-  _observed.mismatchPairs = static_cast<uint8_t>(_observed.mismatchPairs | pair);
-  _comparablePairs = static_cast<uint8_t>(_comparablePairs & ~pair);
-  // One changed setting means that the chip may have restarted. Then the other
-  // settings are lost too, also those that nobody has read back yet.
-  _shadowValidPairs = PAIR_NONE;
+void PCA9555::_learnRegister(uint8_t reg, uint8_t value) {
+  const uint8_t pair = pairForRegister(reg);
+  if (!singleWritablePair(pair)) return;
+  uint16_t& known = pair == PAIR_OUTPUTS    ? _shadow.outputs
+                    : pair == PAIR_POLARITY ? _shadow.polarity
+                                            : _shadow.directions;
+  const Port port = (reg & 0x01U) == 0U ? Port::PORT_0 : Port::PORT_1;
+  const uint8_t bit = static_cast<uint8_t>(1U << reg);
+  if ((_knownRegs & bit) != 0U && portValue(known, port) != value) {
+    // One changed setting means that the chip may have restarted. Then the other
+    // settings are lost too, also those that nobody has read back yet.
+    _observed.mismatchPairs = static_cast<uint8_t>(_observed.mismatchPairs | pair);
+    _shadowValidPairs = PAIR_NONE;
+  }
+  known = withPort(known, port, value);
+  _knownRegs = static_cast<uint8_t>(_knownRegs | bit);
 }
 
 void PCA9555::_recordPairObservation(uint8_t pair, uint16_t value,
@@ -320,15 +341,13 @@ void PCA9555::_recordPairObservation(uint8_t pair, uint16_t value,
   if (pair == PAIR_POLARITY) _observed.registers.polarity = value;
   if (pair == PAIR_DIRECTIONS) _observed.registers.directions = value;
   if (pair != PAIR_INPUTS) {
-    if ((_comparablePairs & pair) != 0U &&
-        value != _shadowValue(pair)) {
-      _recordMismatch(pair);
-    } else {
-      // Either the full pair matches, or there is no value to compare with.
-      // Do not carry stale mismatch evidence into this observation.
-      _observed.mismatchPairs = static_cast<uint8_t>(
-          _observed.mismatchPairs & ~pair);
-    }
+    // Do not carry stale mismatch evidence into this observation.
+    _observed.mismatchPairs = static_cast<uint8_t>(
+        _observed.mismatchPairs & ~pair);
+    const uint8_t reg = firstRegister(pair);
+    _learnRegister(reg, static_cast<uint8_t>(value & 0xFFU));
+    _learnRegister(static_cast<uint8_t>(reg + 1U),
+                   static_cast<uint8_t>(value >> 8U));
   }
   _observed.validPairs = static_cast<uint8_t>(_observed.validPairs | pair);
   _observed.uncertainPairs = static_cast<uint8_t>(_uncertainPairs);
@@ -339,13 +358,7 @@ void PCA9555::_syncObservedRegister(uint8_t reg, uint8_t value,
                                     uint32_t nowMs) {
   const uint8_t pair = pairForRegister(reg);
   if (pair == PAIR_NONE) return;
-  if (pair != PAIR_INPUTS && (_comparablePairs & pair) != 0U) {
-    const uint16_t shadow = _shadowValue(pair);
-    const uint8_t expected = (reg & 0x01U) == 0U
-        ? static_cast<uint8_t>(shadow & 0xFFU)
-        : static_cast<uint8_t>((shadow >> 8U) & 0xFFU);
-    if (value != expected) _recordMismatch(pair);
-  }
+  _learnRegister(reg, value);
   uint16_t combined = 0U;
   if (pair == PAIR_INPUTS) combined = _observed.inputs;
   if (pair == PAIR_OUTPUTS) combined = _observed.registers.outputs;
@@ -358,8 +371,7 @@ void PCA9555::_syncObservedRegister(uint8_t reg, uint8_t value,
                                      (static_cast<uint16_t>(value) << 8U));
   }
   // A single-byte observation is not fresh evidence for the other byte in the
-  // pair, so it neither establishes whole-pair validity nor compares a stale
-  // companion byte with the protocol shadow.
+  // pair, so it does not establish whole-pair validity.
   if (pair == PAIR_INPUTS) _observed.inputs = combined;
   if (pair == PAIR_OUTPUTS) _observed.registers.outputs = combined;
   if (pair == PAIR_POLARITY) _observed.registers.polarity = combined;
@@ -418,12 +430,15 @@ Status PCA9555::_writeRegs(uint8_t startReg, const uint8_t* buf, size_t len,
     // the latches of output pins, the polarity and the directions.
     _observed.validPairs = static_cast<uint8_t>(
         _observed.validPairs & ~(PAIR_INPUTS | affectedPair));
-    _comparablePairs = static_cast<uint8_t>(_comparablePairs & ~affectedPair);
+    const uint8_t written = len >= 2U ? registersOf(affectedPair)
+                                      : static_cast<uint8_t>(1U << startReg);
+    _knownRegs = static_cast<uint8_t>(_knownRegs & ~written);
   }
   if (effect == WriteEffect::MAY_HAVE_COMMITTED) {
     _invalidateShadowPair(affectedPair);
-  } else if (status.ok() && effect == WriteEffect::COMMITTED && len >= 2U) {
-    _establishShadowPair(affectedPair, intended);
+  } else if (status.ok() && effect == WriteEffect::COMMITTED) {
+    if (len >= 2U) _establishShadowPair(affectedPair, intended);
+    else _learnRegister(startReg, buf[0]);
   }
   return status;
 }
@@ -1382,11 +1397,7 @@ Status PCA9555::readSelectedRegister(uint8_t* buf, size_t len) {
     return Status::Error(Err::UNSUPPORTED, "i2cRead callback not set");
   }
   uint8_t data[MAX_SEQUENCE_LEN] = {};
-  const TransportResult result = _config.i2cRead(
-      _config.i2cAddress, data, len, _config.i2cTimeoutMs, _config.i2cUser);
-  WriteEffect effect = WriteEffect::NOT_APPLICABLE;
-  const Status status =
-      _updateHealth(_mapTransportResult(result, 0U, len, false, effect));
+  const Status status = _i2cReadTracked(data, len);
   if (status.ok()) {
     for (size_t i = 0U; i < len; ++i) buf[i] = data[i];
   }

@@ -231,8 +231,8 @@ struct SettingsSnapshot {
 /// After a restart of the chip alone all latches are high, polarity is normal
 /// and all pins are inputs. The driver does not notice this by itself. Cached
 /// calls then still use the old settings. A read of a setting that differs from
-/// the last known value ends the trust in all three pairs. Settings equal to the
-/// power-on values cannot show a restart. To look for one, call
+/// the last value written or read ends the trust in all three pairs. Settings
+/// equal to the power-on values cannot show a restart. To look for one, call
 /// readObservedState() or startVerifyImage(). If the application knows of a
 /// restart, call invalidateDeviceState().
 ///
@@ -247,15 +247,25 @@ struct SettingsSnapshot {
 /// have an unknown effect, see uncertainPairs(). Every other public call writes
 /// nothing, or only the command byte of its own read.
 ///
+/// The same call with an old value does not always undo a change: a latch also
+/// changes the level that a pin drives later, and a mask call does not know which
+/// pins were different before. So save ObservedState::registers of
+/// readObservedState() before the change. To go back, call configureInputBits()
+/// with the saved directions, then startApplyImage() with the saved registers.
+/// Pins that were inputs are then released before a latch changes. If
+/// configureInputBits() returns Err::SHADOW_INVALID or Err::STATE_UNCERTAIN, set
+/// all pins to inputs instead: setConfiguration(PortData::fromCombined(0xFFFF)).
+/// The third column names a shorter way where one is enough.
+///
 /// | Call | Writes | Undo |
 /// | --- | --- | --- |
-/// | writeOutputs(), writeOutput(), writePin(), preloadOutput(), preloadOutputs(), setOutputBits(), clearOutputBits(), toggleOutputBits(), togglePin() | Latches. Pins that are outputs change at once | The same call with the old value |
-/// | setConfiguration(), setPortConfiguration(), configureInputBits(), setDirection(), setPinDirection() | Latches with their known value if a pin is an output, then directions | The same call with the old value |
-/// | configureOutputs(), configureOutputBits() | Latches, then directions. The pins start to drive | configureInputBits() |
-/// | setPolarity(), setPortPolarity(), setPinPolarity(), setInvertBits(), clearInvertBits() | Polarity. Only the values that are read change | The same call with the old value |
-/// | writeOutputSequence() | Latches, several times in one transfer. Pins that are outputs follow each value | writeOutputs() with the old value |
-/// | writeRegister(), writeRegisters() | One or two latch or polarity registers | The same call with the old value |
-/// | startApplyImage() | Later by pollOperation(): latches, polarity, directions | Apply the old image |
+/// | writeOutputs(), writeOutput(), writePin(), preloadOutput(), preloadOutputs(), setOutputBits(), clearOutputBits(), toggleOutputBits(), togglePin() | Latches. Pins that are outputs change at once | writeOutputs() with the saved latches |
+/// | setConfiguration(), setPortConfiguration(), configureInputBits(), setDirection(), setPinDirection() | Latches with their known value if a pin is an output, then directions | setConfiguration() with the saved directions |
+/// | configureOutputs(), configureOutputBits() | Latches, then directions. The pins start to drive | Both steps above |
+/// | setPolarity(), setPortPolarity(), setPinPolarity(), setInvertBits(), clearInvertBits() | Polarity. Only the values that are read change | setPolarity() with the saved polarity |
+/// | writeOutputSequence() | Latches, several times in one transfer. Pins that are outputs follow each value | writeOutputs() with the saved latches |
+/// | writeRegister(), writeRegisters() | One or two latch or polarity registers | writeOutputs() or setPolarity() with the saved pair |
+/// | startApplyImage() | Later by pollOperation(): latches, polarity, directions | Both steps above |
 /// | pollOperation() | The writes of the active operation, and the pointer park | See the start call |
 /// | startVerifyImage() | Later by pollOperation(): only the command byte of its reads | Not needed |
 /// | startReadInputs() | Later by pollOperation(): command byte 02h as pointer park | Not needed |
@@ -527,15 +537,20 @@ class PCA9555 {
   /// 8.5.2.2). Every other call that uses I2C sends its own, also probe().
   /// While an input register is selected, the interrupt erratum applies: a read of
   /// another device can clear INT. End with applyInterruptErrataWorkaround().
+  /// This call itself does not need Config::i2cRead.
   Status selectRegister(uint8_t reg);
   /// Read len bytes without a command byte, 1 to 2 * MAX_SEQUENCE_PAIRS. This
   /// saves two bytes per read if the application looks at one port all the time.
-  /// The driver does not know which register the chip uses: after another call, a
-  /// restart of the chip or a transfer of another bus user it is not the selected
-  /// one. Further bytes alternate between the two registers of the pair. The next
-  /// read starts at the register that was read last (section 8.5.2.4.2), so select
-  /// again if the order matters. The values are not compared with known settings
-  /// and do not appear in lastObservedState(). buf changes only after success.
+  /// The chip starts at the selected register. Further bytes alternate between the
+  /// two registers of the pair. After another call, a restart of the chip or a
+  /// transfer of another bus user, another register answers. There is no pointer
+  /// park, also not after an input register.
+  /// The data sheet describes the stored register after a command byte and after a
+  /// repeated START during a read (section 8.5.2.4.2), not after a read that ends
+  /// with STOP. So select again if the order of the two ports matters.
+  /// The driver does not know which register answers. So the values are not
+  /// compared with known settings and do not appear in lastObservedState(). Use
+  /// readRegisters() to look for a restart. buf changes only after success.
   /// Returns Err::UNSUPPORTED without I2C if Config::i2cRead is not set.
   Status readSelectedRegister(uint8_t* buf, size_t len);
 
@@ -560,7 +575,8 @@ class PCA9555 {
   /// Return the saturating tracked-success count since the last successful bind.
   uint32_t totalSuccess() const { return _totalSuccess; }
   /// Return writable-pair bits safe for cached read-modify-write helpers.
-  /// One readback that differs from a known pair clears all of them.
+  /// One readback that differs from a known value clears all of them, but not a
+  /// value of readSelectedRegister().
   uint8_t shadowValidPairs() const { return _shadowValidPairs; }
   /// Return writable-pair bits with ambiguous hardware effects.
   uint8_t uncertainPairs() const { return _uncertainPairs; }
@@ -597,7 +613,7 @@ class PCA9555 {
                         OperationPhase terminalPhase);
   Status _requestTerminal(uint32_t requestId, OperationOutcome outcome,
                           const Status& status);
-  void _recordMismatch(uint8_t pair);
+  void _learnRegister(uint8_t reg, uint8_t value);
   void _recordPairObservation(uint8_t pair, uint16_t value, uint32_t nowMs);
   void _compareObserved(uint8_t pair, uint16_t expected);
   Status _readRegs(uint8_t startReg, uint8_t* buf, size_t len,
@@ -626,6 +642,7 @@ class PCA9555 {
   Status _i2cWriteReadTracked(const uint8_t* txBuf, size_t txLen,
                               uint8_t* rxBuf, size_t rxLen,
                               WriteEffect& commandEffect);
+  Status _i2cReadTracked(uint8_t* rxBuf, size_t rxLen);
   Status _i2cWriteTracked(const uint8_t* buf, size_t len,
                           WriteEffect& effect);
   Status _i2cWriteCleanupTracked(const uint8_t* buf, size_t len,
@@ -635,7 +652,6 @@ class PCA9555 {
   void _syncObservedRegister(uint8_t reg, uint8_t value, uint32_t nowMs);
   void _invalidateShadowPair(uint8_t pair);
   void _establishShadowPair(uint8_t pair, uint16_t value);
-  uint16_t _shadowValue(uint8_t pair) const;
 
   Config _config{};
   bool _bound = false;
@@ -650,7 +666,7 @@ class PCA9555 {
 
   RegisterImage _shadow{};
   uint8_t _shadowValidPairs = PAIR_NONE;  // Trusted for cached updates.
-  uint8_t _comparablePairs = PAIR_NONE;   // Shadow value is the last one written.
+  uint8_t _knownRegs = 0;  // Bit n: _shadow has the last value written to or read from register n.
   uint8_t _uncertainPairs = PAIR_NONE;
   ObservedState _observed{};
   WriteEffect _lastWriteEffect = WriteEffect::NOT_APPLICABLE;

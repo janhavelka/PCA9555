@@ -5,7 +5,7 @@
 The root `CMakeLists.txt` registers a C++17 component that compiles
 `src/PCA9555.cpp` and exposes `include/`. The component has no Arduino or
 Wire dependency. The manifest declares ESP32-S2 and ESP32-S3 with ESP-IDF
-`>=5.4,<6.0`. CI builds the native example on both targets with ESP-IDF v5.4.
+`>=5.5.5`. CI builds the native example on both targets with ESP-IDF 5.5.5 and 6.1.
 
 The application owns the bus. Supply `Config::i2cWrite` and
 `Config::i2cWriteRead` callbacks and a context that stays valid throughout

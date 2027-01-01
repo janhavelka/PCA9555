@@ -32,7 +32,7 @@ On Windows use `.\scripts\pio.cmd <arguments>` in place of
 to select the VS Code-managed PlatformIO installation.
 
 CI additionally builds `examples/espidf_basic` for `esp32s2` and `esp32s3` with
-ESP-IDF v5.4. Build it locally with `idf.py set-target <target> build` from that
+ESP-IDF 5.5.5 and 6.1. Build it locally with `idf.py set-target <target> build` from that
 directory when you change the native example or the component metadata.
 
 `doxygen Doxyfile` is strict: undocumented public symbols and documentation

@@ -135,6 +135,9 @@ jobs:
         target:
           - esp32s2
           - esp32s3
+        idf:
+          - v5.5.5
+          - v6.1
 
     steps:
       - name: Checkout repository
@@ -143,6 +146,6 @@ jobs:
       - name: Build ESP-IDF basic example
         uses: espressif/esp-idf-ci-action@v1
         with:
-          esp_idf_version: v5.4
+          esp_idf_version: ${{ matrix.idf }}
           target: ${{ matrix.target }}
           path: examples/espidf_basic

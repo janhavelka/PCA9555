@@ -84,7 +84,7 @@ struct ObservedState {
   uint8_t validPairs = PAIR_NONE;  ///< Complete pairs observed in one transfer.
   uint8_t mismatchPairs = PAIR_NONE;  ///< Pairs differing from the comparison basis.
   uint8_t uncertainPairs = PAIR_NONE;  ///< Driver-wide ambiguous-write evidence.
-  uint32_t observedAtMs = 0;  ///< Latest observation time from pollOperation() or synchronous Config::nowMs.
+  uint32_t observedAtMs = 0;  ///< Time of the latest observation of any pair, from pollOperation() or Config::nowMs.
 
   /// Return true when every bit in one requested pair mask is valid.
   constexpr bool valid(StatePair pair) const {
@@ -216,6 +216,47 @@ struct SettingsSnapshot {
 /// Non-owning, single-threaded and non-reentrant driver. Public I2C methods are
 /// not ISR-safe. The caller owns serialization, scheduling, transaction timeout,
 /// retry eligibility and policy, health policy, and bus recovery.
+///
+/// A synchronous call makes at most two transfers, readObservedState() three.
+/// Each takes at most Config::i2cTimeoutMs plus the time by which the adapter
+/// can pass its limit.
+///
+/// The chip has no identity register. An answer at the address does not prove
+/// that it is a PCA9555.
+///
+/// After a restart of the chip alone all latches are high, polarity is normal
+/// and all pins are inputs. The driver does not notice this by itself. Cached
+/// calls then still use the old settings. A read of a setting that differs from
+/// the last known value ends the trust in all three pairs. Settings equal to the
+/// power-on values cannot show a restart. To look for one, call
+/// readObservedState() or startVerifyImage(). If the application knows of a
+/// restart, call invalidateDeviceState().
+///
+/// INT has no register. The application watches the line. A read of an input
+/// port clears the interrupt of all eight pins of that port. A pin that changes
+/// from output to input can cause a false interrupt, so read the inputs after
+/// such a change. startApplyImage() does this itself.
+///
+/// Calls that write to the chip. All registers are volatile: there is no wear,
+/// no write limit and no permanent function. A power cycle restores the
+/// power-on values. Latches and directions can switch a load. A failed write can
+/// have an unknown effect, see uncertainPairs(). Every other public call writes
+/// nothing, or only the command byte of its own read.
+///
+/// | Call | Writes | Undo |
+/// | --- | --- | --- |
+/// | writeOutputs(), writeOutput(), writePin(), preloadOutput(), preloadOutputs(), setOutputBits(), clearOutputBits(), toggleOutputBits(), togglePin() | Latches. Pins that are outputs change at once | The same call with the old value |
+/// | setConfiguration(), setPortConfiguration(), configureInputBits(), setDirection(), setPinDirection() | Latches with their known value if a pin is an output, then directions | The same call with the old value |
+/// | configureOutputs(), configureOutputBits() | Latches, then directions. The pins start to drive | configureInputBits() |
+/// | setPolarity(), setPortPolarity(), setPinPolarity(), setInvertBits(), clearInvertBits() | Polarity. Only the values that are read change | The same call with the old value |
+/// | writeRegister(), writeRegisters() | One or two latch or polarity registers | The same call with the old value |
+/// | startApplyImage() | Later by pollOperation(): latches, polarity, directions | Apply the old image |
+/// | pollOperation() | The writes of the active operation, and the pointer park | See the start call |
+/// | startVerifyImage() | Later by pollOperation(): only the command byte of its reads | Not needed |
+/// | startReadInputs() | Later by pollOperation(): command byte 02h as pointer park | Not needed |
+/// | readInputs(), readInputsAndClearInterrupt(), clearInterrupts(), readInput(), readPin(), applyInterruptErrataWorkaround() | Command byte 02h as pointer park | Not needed |
+/// | readRegister(), readRegisters() | Command byte 02h as pointer park after an input port | Not needed |
+/// | probe() | Command byte 06h | Not needed |
 class PCA9555 {
  public:
   /// Construct an unbound driver without performing I2C.
@@ -252,11 +293,24 @@ class PCA9555 {
   /// Return the stored binding configuration.
   const Config& getConfig() const { return _config; }
 
+  /// Report that the chip may have lost its settings, without I2C. Call it after
+  /// a power loss or brown-out of the chip, or if another bus user wrote to it.
+  /// Cached updates then return Err::SHADOW_INVALID, or Err::STATE_UNCERTAIN for
+  /// a pair with an ambiguous write, until the pair is written completely or a
+  /// startApplyImage() or startVerifyImage() matches it. Retained observations
+  /// lose their validity. Binding, health and a pending result stay. Nothing is
+  /// restored: the application decides which image to apply.
+  /// Returns Err::NOT_INITIALIZED when unbound and Err::BUSY during an active
+  /// operation. A restart during an operation can stay unseen: call this after it.
+  Status invalidateDeviceState();
+
   /// Perform one raw, nonzero command-byte write without changing health counters.
   /// Only an address NACK reported by the adapter maps to Err::DEVICE_NOT_FOUND.
   /// A transport unable to distinguish the failing phase may report Err::I2C_BUS.
   Status probe();
   /// Read both Configuration registers and report whether they match POR defaults.
+  /// This says nothing about latches and polarity. startVerifyImage() with a
+  /// default RegisterImage compares all writable registers with these defaults.
   Status checkPorDefaults(PortData& observedDirections);
   /// Read a synchronous writable-register snapshot in zero to three callbacks.
   /// Err::NOT_INITIALIZED and Err::BUSY due to an active operation leave
@@ -275,14 +329,18 @@ class PCA9555 {
   /// timeoutMs must be 1 through INT32_MAX. The operation writes and reads back
   /// all three writable pairs, then reads both input ports and parks the command
   /// pointer. Reading both ports services pending interrupts. New edges can
-  /// assert INT again.
+  /// assert INT again. A pin that is an output now drives its new latch before
+  /// the directions change. If it becomes an input, call configureInputBits()
+  /// first to keep it from driving that level.
   Status startApplyImage(uint32_t requestId, const RegisterImage& image,
                          uint32_t nowMs, uint32_t timeoutMs);
   /// Admit a bounded readback comparison against a complete caller image.
   /// Admission performs zero I2C and returns Err::IN_PROGRESS on success.
   /// During a complete verification, polling selects register pairs with
   /// command bytes 0x02, 0x04 and 0x06, changing the command pointer.
-  /// It skips input reads and pointer parking.
+  /// It skips input reads and pointer parking. A pair that matches expected is
+  /// trusted again. A pair that differs only from expected, and not from the last
+  /// known settings, does not end the trust in the others.
   Status startVerifyImage(uint32_t requestId, const RegisterImage& expected,
                           uint32_t nowMs, uint32_t timeoutMs);
   /// Admit an exclusive two-port input read and required pointer park.
@@ -291,6 +349,11 @@ class PCA9555 {
                          uint32_t timeoutMs);
   /// Advance the matching operation by at most transactionBudget callbacks.
   /// Returns Err::IN_PROGRESS while work remains, otherwise the terminal status.
+  /// The time limit counts from nowMs of the start call. The first poll that
+  /// reaches it ends the operation. The time from the start to this poll must be
+  /// at most 49.7 days (UINT32_MAX - 60000 ms). A nowMs up to 60 s older than the
+  /// start counts as the start. An operation can pass its limit by the time by
+  /// which the adapter passes its own, and by an owed pointer park.
   Status pollOperation(uint32_t requestId, uint32_t nowMs,
                        uint8_t transactionBudget, uint8_t& transactionsUsed);
   /// Request cooperative cancellation of the matching active operation.
@@ -313,14 +376,20 @@ class PCA9555 {
   OperationPhase operationPhase() const { return _operation.phase; }
 
   /// Read both input ports and then perform the mandatory pointer park.
+  /// This holds for all input reads: if the read fails, its error is returned and
+  /// the output stays unchanged. The park is still tried unless the command was
+  /// proven not sent. If both fail, the park error is in lastError(). If only the
+  /// park fails, its error is returned and the output holds the value that was read.
   Status readInputs(PortData& data);
   /// Read both input ports, clear both interrupt sources, and return 16 bits.
   Status readInputsAndClearInterrupt(uint16_t& value);
   /// Read and discard both input ports, then perform the pointer park.
   Status clearInterrupts();
   /// Read one input port, then perform the pointer park.
+  /// This clears the interrupt of all eight pins of the port.
   Status readInput(Port port, uint8_t& value);
   /// Read one pin's input sense, then perform the pointer park.
+  /// This clears the interrupt of all eight pins of its port.
   Status readPin(Pin pin, Level& level);
   /// Boolean compatibility overload for readPin().
   Status readPin(Pin pin, bool& high);
@@ -441,7 +510,8 @@ class PCA9555 {
   uint32_t lastOkMs() const { return _lastOkMs; }
   /// Return the latest tracked-failure timestamp.
   uint32_t lastErrorMs() const { return _lastErrorMs; }
-  /// Return the latest tracked-failure status.
+  /// Return the latest tracked-failure status. After an input read whose pointer
+  /// park also failed this is the park error.
   Status lastError() const { return _lastError; }
   /// Return the saturating failures-since-success count.
   uint8_t consecutiveFailures() const { return _consecutiveFailures; }
@@ -450,6 +520,7 @@ class PCA9555 {
   /// Return the saturating tracked-success count since the last successful bind.
   uint32_t totalSuccess() const { return _totalSuccess; }
   /// Return writable-pair bits safe for cached read-modify-write helpers.
+  /// One readback that differs from a known pair clears all of them.
   uint8_t shadowValidPairs() const { return _shadowValidPairs; }
   /// Return writable-pair bits with ambiguous hardware effects.
   uint8_t uncertainPairs() const { return _uncertainPairs; }
@@ -463,7 +534,8 @@ class PCA9555 {
     bool resultPending = false;
     bool terminalRequested = false;
     uint32_t requestId = 0;
-    uint32_t deadlineMs = 0;
+    uint32_t startMs = 0;
+    uint32_t timeoutMs = 0;
     OperationKind kind = OperationKind::NONE;
     OperationPhase phase = OperationPhase::NONE;
     OperationOutcome requestedOutcome = OperationOutcome::NONE;
@@ -476,7 +548,7 @@ class PCA9555 {
   static Status _validateBinding(const Config& config);
   Status _boundStatus() const;
   Status _shadowStatus(uint8_t pairs) const;
-  bool _deadlineReached(uint32_t nowMs) const;
+  uint32_t _remainingMs(uint32_t nowMs) const;
   Status _startOperation(OperationKind kind, uint32_t requestId,
                          const RegisterImage& expected, uint32_t nowMs,
                          uint32_t timeoutMs, OperationPhase firstPhase);
@@ -485,6 +557,7 @@ class PCA9555 {
                         OperationPhase terminalPhase);
   Status _requestTerminal(uint32_t requestId, OperationOutcome outcome,
                           const Status& status);
+  void _recordMismatch(uint8_t pair);
   void _recordPairObservation(uint8_t pair, uint16_t value, uint32_t nowMs);
   void _compareObserved(uint8_t pair, uint16_t expected);
   Status _readRegs(uint8_t startReg, uint8_t* buf, size_t len,
@@ -536,7 +609,8 @@ class PCA9555 {
   uint32_t _totalSuccess = 0;
 
   RegisterImage _shadow{};
-  uint8_t _shadowValidPairs = PAIR_NONE;
+  uint8_t _shadowValidPairs = PAIR_NONE;  // Trusted for cached updates.
+  uint8_t _comparablePairs = PAIR_NONE;   // Shadow value is the last one written.
   uint8_t _uncertainPairs = PAIR_NONE;
   ObservedState _observed{};
   WriteEffect _lastWriteEffect = WriteEffect::NOT_APPLICABLE;

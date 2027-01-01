@@ -69,7 +69,8 @@ If all pins will be inputs, it writes only the direction pair.
   single byte updates that byte in `ObservedState` and clears the pair's
   validity bit. Reading both bytes successfully sets that bit.
 - Ordinary reads never establish the protocol shadow used for cached updates.
-  A read contradicting a valid shadow invalidates the whole pair.
+  A read that differs from the last known value ends the trust in all three
+  writable pairs, because the chip may have restarted.
 - `writeRegister()` and `writeRegisters()` accept only Output or Polarity
   registers (`0x02` through `0x05`). Input registers are read-only. Direct
   Configuration writes would bypass the preload rule and return `UNSUPPORTED`.
@@ -77,6 +78,8 @@ If all pins will be inputs, it writes only the direction pair.
   physical attempt. A successful two-byte write establishes the pair again.
   A single-byte direct write leaves the shadow invalid. A failed write can
   leave the pair uncertain if register data may have reached the device.
+- A write that may have reached the chip also ends the validity of the stored
+  inputs and of the stored value of its pair in `lastObservedState()`.
 - Cached read-modify-write helpers fail with `SHADOW_INVALID` or
   `STATE_UNCERTAIN` when their required pair is not safe to use.
 
@@ -94,7 +97,8 @@ If all pins will be inputs, it writes only the direction pair.
   the writable pairs from the device and compares them with the caller's
   image. Matching pairs can re-establish the shadow. A mismatch with the
   caller's image can coexist with a valid shadow if the hardware still
-  matches the previous intent.
+  matches the previous intent. A mismatch with that intent ends the trust in
+  all pairs. Pairs read afterwards that match the image are trusted again.
 
 ## Interrupt and Errata Notes
 
@@ -109,8 +113,8 @@ If all pins will be inputs, it writes only the direction pair.
 - `readInputs()`, `readInputsAndClearInterrupt()` and `clearInterrupts()`
   service both ports on a successful read. New changes can assert INT again.
 - Pins configured as outputs do not generate input-change interrupts.
-- Changing an output to an input can cause false interrupt behavior if the
-  sampled pin state differs from the previous input-register state.
+- Changing an output to an input can cause a false interrupt if the pin state
+  differs from the previous input-register state. Read the inputs after it.
 
 ### The errata condition and the pointer park
 
@@ -127,6 +131,7 @@ for owed cleanup even after cancellation or timeout.
 
 If parking fails, the pointer may still be unsafe. For cooperative work
 inspect `cleanupAttempted`, `cleanupStatus` and `cleanupRequired`.
-Synchronous calls return the read failure if both transfers fail, so a failed
+Synchronous calls return the read failure if both transfers fail. The park
+failure is then in `lastError()`. A failed
 read alone cannot prove a safe pointer. The caller can explicitly request
 `applyInterruptErrataWorkaround()` before allowing another target read.

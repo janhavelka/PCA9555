@@ -5,6 +5,9 @@ namespace {
 
 constexpr size_t MAX_BULK_LEN = 2U;
 
+// A poll time up to this much older than the start time counts as the start.
+constexpr uint32_t OLDER_TIME_MS = 60000U;
+
 bool validPort(Port port) {
   return port == Port::PORT_0 || port == Port::PORT_1;
 }
@@ -93,6 +96,7 @@ Status PCA9555::bind(const Config& config) {
   _totalSuccess = 0;
   _shadow = RegisterImage{};
   _shadowValidPairs = PAIR_NONE;
+  _comparablePairs = PAIR_NONE;
   _uncertainPairs = PAIR_NONE;
   _observed = ObservedState{};
   _lastWriteEffect = WriteEffect::NOT_APPLICABLE;
@@ -113,8 +117,20 @@ Status PCA9555::detach() {
   _bound = false;
   _driverState = DriverState::UNINIT;
   _shadowValidPairs = PAIR_NONE;
+  _comparablePairs = PAIR_NONE;
   _uncertainPairs = PAIR_NONE;
   _observed = ObservedState{};
+  return Status::Ok();
+}
+
+Status PCA9555::invalidateDeviceState() {
+  const Status bound = _boundStatus();
+  if (!bound.ok()) return bound;
+  if (_operation.active) return busy(BusyDetail::OPERATION_ACTIVE, "operation active");
+  _shadowValidPairs = PAIR_NONE;
+  _comparablePairs = PAIR_NONE;
+  _observed.validPairs = PAIR_NONE;
+  _observed.mismatchPairs = PAIR_NONE;
   return Status::Ok();
 }
 
@@ -271,6 +287,7 @@ void PCA9555::_establishShadowPair(uint8_t pair, uint16_t value) {
   if (pair == PAIR_POLARITY) _shadow.polarity = value;
   if (pair == PAIR_DIRECTIONS) _shadow.directions = value;
   _shadowValidPairs = static_cast<uint8_t>(_shadowValidPairs | pair);
+  _comparablePairs = static_cast<uint8_t>(_comparablePairs | pair);
   _uncertainPairs = static_cast<uint8_t>(_uncertainPairs & ~pair);
   _observed.uncertainPairs = _uncertainPairs;
   // Re-establishing a pair supersedes any earlier readback contradiction, so a
@@ -286,6 +303,14 @@ uint16_t PCA9555::_shadowValue(uint8_t pair) const {
   return 0U;
 }
 
+void PCA9555::_recordMismatch(uint8_t pair) {
+  _observed.mismatchPairs = static_cast<uint8_t>(_observed.mismatchPairs | pair);
+  _comparablePairs = static_cast<uint8_t>(_comparablePairs & ~pair);
+  // One changed setting means that the chip may have restarted. Then the other
+  // settings are lost too, also those that nobody has read back yet.
+  _shadowValidPairs = PAIR_NONE;
+}
+
 void PCA9555::_recordPairObservation(uint8_t pair, uint16_t value,
                                      uint32_t nowMs) {
   if (pair != PAIR_INPUTS && !singleWritablePair(pair)) return;
@@ -294,14 +319,12 @@ void PCA9555::_recordPairObservation(uint8_t pair, uint16_t value,
   if (pair == PAIR_POLARITY) _observed.registers.polarity = value;
   if (pair == PAIR_DIRECTIONS) _observed.registers.directions = value;
   if (pair != PAIR_INPUTS) {
-    if ((_shadowValidPairs & pair) != 0U &&
+    if ((_comparablePairs & pair) != 0U &&
         value != _shadowValue(pair)) {
-      _observed.mismatchPairs = static_cast<uint8_t>(
-          _observed.mismatchPairs | pair);
-      _shadowValidPairs = static_cast<uint8_t>(_shadowValidPairs & ~pair);
+      _recordMismatch(pair);
     } else {
-      // Either the full pair matches, or no valid protocol comparison basis
-      // exists. Do not carry stale mismatch evidence into this observation.
+      // Either the full pair matches, or there is no value to compare with.
+      // Do not carry stale mismatch evidence into this observation.
       _observed.mismatchPairs = static_cast<uint8_t>(
           _observed.mismatchPairs & ~pair);
     }
@@ -315,16 +338,12 @@ void PCA9555::_syncObservedRegister(uint8_t reg, uint8_t value,
                                     uint32_t nowMs) {
   const uint8_t pair = pairForRegister(reg);
   if (pair == PAIR_NONE) return;
-  if (pair != PAIR_INPUTS && (_shadowValidPairs & pair) != 0U) {
+  if (pair != PAIR_INPUTS && (_comparablePairs & pair) != 0U) {
     const uint16_t shadow = _shadowValue(pair);
     const uint8_t expected = (reg & 0x01U) == 0U
         ? static_cast<uint8_t>(shadow & 0xFFU)
         : static_cast<uint8_t>((shadow >> 8U) & 0xFFU);
-    if (value != expected) {
-      _observed.mismatchPairs = static_cast<uint8_t>(
-          _observed.mismatchPairs | pair);
-      _shadowValidPairs = static_cast<uint8_t>(_shadowValidPairs & ~pair);
-    }
+    if (value != expected) _recordMismatch(pair);
   }
   uint16_t combined = 0U;
   if (pair == PAIR_INPUTS) combined = _observed.inputs;
@@ -393,6 +412,13 @@ Status PCA9555::_writeRegs(uint8_t startReg, const uint8_t* buf, size_t len,
   WriteEffect effect = WriteEffect::NOT_APPLICABLE;
   const Status status = _i2cWriteTracked(tx, len + 1U, effect);
   _lastWriteEffect = effect;
+  if (effect != WriteEffect::NOT_ATTEMPTED) {
+    // Values read before this write no longer describe the chip. Inputs follow
+    // the latches of output pins, the polarity and the directions.
+    _observed.validPairs = static_cast<uint8_t>(
+        _observed.validPairs & ~(PAIR_INPUTS | affectedPair));
+    _comparablePairs = static_cast<uint8_t>(_comparablePairs & ~affectedPair);
+  }
   if (effect == WriteEffect::MAY_HAVE_COMMITTED) {
     _invalidateShadowPair(affectedPair);
   } else if (status.ok() && effect == WriteEffect::COMMITTED && len == 2U) {
@@ -538,8 +564,10 @@ Status PCA9555::readObservedState(ObservedState& observed) {
   return Status::Ok();
 }
 
-bool PCA9555::_deadlineReached(uint32_t nowMs) const {
-  return static_cast<int32_t>(nowMs - _operation.deadlineMs) >= 0;
+uint32_t PCA9555::_remainingMs(uint32_t nowMs) const {
+  uint32_t elapsed = nowMs - _operation.startMs;
+  if (elapsed > UINT32_MAX - OLDER_TIME_MS) elapsed = 0U;
+  return elapsed < _operation.timeoutMs ? _operation.timeoutMs - elapsed : 0U;
 }
 
 Status PCA9555::_startOperation(OperationKind kind, uint32_t requestId,
@@ -558,7 +586,8 @@ Status PCA9555::_startOperation(OperationKind kind, uint32_t requestId,
   _operation = OperationSlot{};
   _operation.active = true;
   _operation.requestId = requestId;
-  _operation.deadlineMs = nowMs + timeoutMs;
+  _operation.startMs = nowMs;
+  _operation.timeoutMs = timeoutMs;
   _operation.kind = kind;
   _operation.phase = firstPhase;
   _operation.expected = expected;
@@ -824,7 +853,8 @@ Status PCA9555::pollOperation(uint32_t requestId, uint32_t nowMs,
     return busy(BusyDetail::REQUEST_ID_MISMATCH, "request ID mismatch");
   }
 
-  const bool deadlineAtEntry = _deadlineReached(nowMs);
+  uint32_t timeoutAllowanceMs = _remainingMs(nowMs);
+  const bool deadlineAtEntry = timeoutAllowanceMs == 0U;
   const bool cleanupOwedAtEntry =
       _operation.phase == OperationPhase::POINTER_PARK &&
       _operation.result.cleanupRequired;
@@ -864,7 +894,6 @@ Status PCA9555::pollOperation(uint32_t requestId, uint32_t nowMs,
   uint8_t callLimit = transactionBudget < operationRemaining
                           ? transactionBudget
                           : operationRemaining;
-  uint32_t timeoutAllowanceMs = _operation.deadlineMs - nowMs;
   if (!deadlineAtEntry && timeoutAllowanceMs < callLimit) {
     // Every callback receives at least 1 ms, so no more callbacks can fit than
     // the number of whole milliseconds remaining in the operation deadline.

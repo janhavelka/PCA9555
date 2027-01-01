@@ -142,15 +142,15 @@ storage; `Status::detail` carries error-specific numeric evidence.
 | `DEVICE_NOT_FOUND` | Explicit `probe()` received an address NACK. This is address-response evidence, not chip identity. |
 | `I2C_NACK_ADDR`, `I2C_NACK_DATA`, `I2C_TIMEOUT`, `I2C_BUS`, `I2C_ERROR` | One transport callback failed. The adapter detail is retained and health is updated for tracked calls. |
 | `TIMEOUT` | The caller-owned cooperative operation deadline expired or the caller explicitly requested timeout. It is distinct from one callback timing out. |
-| `SHADOW_INVALID`, `STATE_UNCERTAIN` | Cached read-modify-write is unsafe. Verify or apply a complete caller-owned image before continuing. |
+| `SHADOW_INVALID`, `STATE_UNCERTAIN` | Cached read-modify-write is unsafe: the settings of the chip are not known. Verify or apply a complete caller-owned image before continuing. |
 | `VERIFY_MISMATCH` | Readback did not match the complete expected image. Inspect `OperationResult::mismatchPairs`. |
 | `CONFIG_REG_MISMATCH` | `checkPorDefaults()` read Configuration registers that are not `0xFF/0xFF`. `Status::detail` carries the observed 16-bit value. |
 | `UNSUPPORTED` | A raw `writeRegister()`/`writeRegisters()` targeted a Configuration register. Use the named direction APIs so latches are preloaded first. |
 | `IN_PROGRESS`, `NO_RESULT`, `CANCELLED` | Cooperative lifecycle evidence; keep the exact request ID and consume each terminal result once. `IN_PROGRESS` is also the success reply of `startApplyImage()`/`startVerifyImage()`/`startReadInputs()` admission. |
 
 A synchronous input read can return an error after receiving valid data
-if the pointer park fails. If both transfers fail, the read error takes
-precedence. Use the cooperative result to distinguish these cases explicitly.
+if the pointer park fails. If both transfers fail, the read error is returned
+and `lastError()` holds the park error. Use the cooperative result to distinguish these cases explicitly.
 Check `result.observed.valid(PAIR_INPUTS)` and the cleanup fields.
 
 `readObservedState()` leaves the caller's sample unchanged on an unbound or
@@ -205,8 +205,8 @@ if (!status.ok()) {
 Use `startApplyImage()` to write and verify a complete caller-owned image
 cooperatively. If the device may already hold that image, poll an operation
 started with `startVerifyImage()` to establish each matching pair as it is
-read back. Ordinary reads can invalidate a shadow on mismatch but never
-adopt device values as caller intent.
+read back. An ordinary read that differs from the last known value ends the
+trust in all three pairs. Reads never adopt device values as caller intent.
 
 The `Pin` names match the data sheet: `P00` through `P07`, then `P10` through
 `P17`. A `PinMask` uses bit 0 for P00 and bit 15 for P17. Helpers such as
@@ -256,11 +256,15 @@ pointer-park transfer after a completed input read, or after a failed receive
 whose command may have reached the chip, is mandatory and cannot be disabled.
 
 Set the whole-operation timeout to 1 through `INT32_MAX` milliseconds.
-Each poll checks the wrap-safe deadline once at entry. It divides the
+It counts from the time given to the start call. The first poll that reaches
+it ends the operation, if this poll comes at most 49.7 days after the start.
+A poll time up to 60 s older than the start counts as the start.
+Each poll checks the limit once at entry. It divides the
 remaining allowance among the callbacks it can issue, with a minimum of
 1 ms each and a maximum of `Config::i2cTimeoutMs`. A zero budget performs
 no transfer. An owed pointer park can run after the deadline with the full
-configured callback timeout.
+configured callback timeout. An operation can also pass its limit by the time
+by which the adapter passes the timeout of one callback.
 
 Cancellation and caller-forced timeout are cooperative. If an input read
 completed, or its command phase may have reached the chip before the receive
@@ -325,6 +329,23 @@ not select that image or retry it.
 The [register reference](docs/register_reference.md) explains how raw access
 affects the shadow, which registers are writable and how odd addresses wrap.
 
+## Restart of the chip
+
+After a restart of the chip alone all latches are high, polarity is normal and
+all pins are inputs. The driver does not notice this by itself, and the chip has
+no flag for it. Until someone finds out, cached updates use the old settings:
+`writePin()` changes a latch of a pin that no longer drives, and a direction
+update enables the other outputs again, with their known latches.
+
+- If the application knows of a restart or brown-out, call
+  `invalidateDeviceState()`. It uses no I2C. Cached updates then answer
+  `SHADOW_INVALID`, or `STATE_UNCERTAIN` after an ambiguous write, until an image
+  was applied or verified. Nothing is restored by itself.
+- To look for a restart, call `readObservedState()` or run `startVerifyImage()`.
+  One setting that differs from its last known value ends the trust in all pairs.
+- Settings equal to the power-on values prove nothing. `startVerifyImage()` with a
+  default `RegisterImage` checks whether all writable registers hold these values.
+
 ## Health and ownership
 
 `DriverState` has exactly three states:
@@ -353,12 +374,41 @@ ISR-safe. Keep it in stable storage and serialize every call through one owner.
 
 ## Interrupt errata
 
+INT has no register, so the driver cannot report it. Watch the line in the
+application and read the port to clear it. A read of one pin or one port clears
+the interrupt of all eight pins of that port. A pin that changes from output to
+input can cause a false interrupt. Call `clearInterrupts()` or `readInputs()`
+after such a change. `startApplyImage()` already ends with this read.
+
 Use `readInputs()` or `startReadInputs()` to service both ports.
 Keep the bus exclusive from the input read through the pointer park,
 including between polls. A scalar read services only the selected port.
 If the park fails, the pointer can still be unsafe. Follow the
 [interrupt and errata notes](docs/register_reference.md)
 before allowing another target read.
+
+## Chip Functions
+
+Sections of TI SCPS131J and the calls for them. The header table at the
+`PCA9555` class lists all calls that write. `tools/check_driver_tables.py`
+compares both tables with the code.
+
+| Section | Chip function | Calls |
+| --- | --- | --- |
+| §8.3.1 | Power-on reset | No call: the chip has no reset command. Only its supply can restart it, then see `invalidateDeviceState()`. |
+| §8.3.1 | Power-on values | `checkPorDefaults()` for the directions, `startVerifyImage()` with a default `RegisterImage` for all |
+| §8.3.2 | Pin as input or output | `setDirection()`, `setPinDirection()`, `configureOutputs()`, `configureInputBits()`, `configureOutputBits()`, `setPortConfiguration()`, `startApplyImage()` |
+| §8.4.1 | Interrupt output INT | No call: INT has no register. The application watches the line. |
+| §8.4.1 | Clear an interrupt by reading the port | `clearInterrupts()`, `readInputsAndClearInterrupt()`, `readInputs()`, `readInput()`, `readPin()`, `startReadInputs()` |
+| §8.4.1.1 | Interrupt erratum, command byte other than 00h after a read | `applyInterruptErrataWorkaround()`, done by every input read |
+| §8.5.1 | General call | No call: the chip does not answer it. |
+| §8.5.2.1 | Eight addresses | `bind()`, `begin()`, `isValidAddress()` |
+| §8.5.2.2 | Command byte for eight registers | `readRegister()`, `writeRegister()` |
+| §8.5.2.3 | Input port registers | `readInputs()`, `readInput()`, `readPin()`, `startReadInputs()` |
+| §8.5.2.3 | Output port registers | `writeOutputs()`, `writeOutput()`, `writePin()`, `setOutputBits()`, `clearOutputBits()`, `toggleOutputBits()`, `togglePin()`, `preloadOutputs()`, `readOutputs()`, `readOutput()`, `readOutputPin()` |
+| §8.5.2.3 | Polarity inversion registers | `setPolarity()`, `setPortPolarity()`, `setPinPolarity()`, `setInvertBits()`, `clearInvertBits()`, `getPolarity()`, `getPortPolarity()`, `getPinPolarity()` |
+| §8.5.2.3 | Configuration registers | `setConfiguration()`, `setPortConfiguration()`, `getConfiguration()`, `getPortConfiguration()`, `getPinDirection()` |
+| §8.5.2.4 | Register pairs, also from the odd register | `readRegisters()`, `writeRegisters()` |
 
 ## Migration from 2.x
 

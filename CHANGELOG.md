@@ -7,7 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `invalidateDeviceState()` tells the driver, without I2C, that the chip may have
+  lost its settings. Cached updates are then refused until an image was applied or
+  verified or the pair was written completely.
+- The header lists all calls that write. The README lists the chip functions with
+  their calls. `tools/check_driver_tables.py` compares both with the code, and the
+  constants with literal values from the data sheet.
+
 ### Changed
+
+- A setting that differs from its last known value now ends the trust in all three
+  pairs, not only in its own. The chip may have restarted, so the others are lost
+  too. Cached updates of every pair then answer `SHADOW_INVALID`. Apply or verify
+  an image to go on.
+- A write that may have reached the chip ends the validity of the stored inputs and
+  of the stored value of its pair in `lastObservedState()`.
 
 - Updated the integration examples to check binding and admission, poll once
   per cycle and distinguish shadow validity from verification evidence.
@@ -21,13 +37,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The first poll after a long gap ends an expired operation. Before, a poll 24.9 to
+  49.7 days late could still start transfers, for example an old output write. A
+  poll time older than the start no longer makes the transfer timeout longer.
 - After an unnoticed expander reset, selecting an input could drive another
   output high. If any pin remains an output, `configureInputBits()`,
   `setDirection()` and `setPinDirection()` now write both latches first.
   They write the directions in a second transfer. If a call returns
-  `STATE_UNCERTAIN` or `SHADOW_INVALID` for the output shadow, rewrite both latches
-  with `writeOutputs()` or select all inputs with
-  `setConfiguration(PortData::fromCombined(0xFFFF))`.
+  `STATE_UNCERTAIN` or `SHADOW_INVALID`, apply a complete image or select all
+  inputs with `setConfiguration(PortData::fromCombined(0xFFFF))`.
 - Restored `dir port` in both example CLIs. It now reaches the same
   confirmation and port handler as `dport` instead of the pin parser.
 - Corrected minimum, typical and maximum values for electrical characteristics

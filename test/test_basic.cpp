@@ -1567,7 +1567,7 @@ void test_input_updates_require_latch_rewrite_after_output_mismatch() {
     PortData outputs{};
     TEST_ASSERT_TRUE(device.readOutputs(outputs).ok());
     TEST_ASSERT_EQUAL_HEX16(0xFFFFU, outputs.combined());
-    TEST_ASSERT_EQUAL_HEX8(allWritableExcept(PAIR_OUTPUTS), device.shadowValidPairs());
+    TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.shadowValidPairs());
     TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.uncertainPairs());
     clearTransactions(bus);
 
@@ -1579,6 +1579,12 @@ void test_input_updates_require_latch_rewrite_after_output_mismatch() {
     TEST_ASSERT_TRUE(device.writeOutputs(PortData::fromCombined(0x5AFCU)).ok());
     TEST_ASSERT_EQUAL_UINT(1U, bus.transactionCount);
     assertPairWrite(bus, 0U, 0x02U, 0xFCU, 0x5AU);
+    clearTransactions(bus);
+
+    // The latches are known again. Polarity and directions are still lost.
+    TEST_ASSERT_TRUE(update.run(device).is(Err::SHADOW_INVALID));
+    TEST_ASSERT_EQUAL_UINT(0U, bus.transactionCount);
+    (void)applyImage(device, bus, INPUT_UPDATE_IMAGE, 2U, 200U);
     clearTransactions(bus);
     TEST_ASSERT_TRUE(update.run(device).ok());
     assertInputUpdate(device, bus, update.direction0, update.direction1);
@@ -1676,9 +1682,7 @@ void test_release_last_output_needs_no_latch_shadow() {
   FakeBus bus;
   PCA9555::PCA9555 device;
   bindAndApply(device, bus, RegisterImage{0x5AFCU, 0x0000U, 0xFFFEU});
-  bus.regs[0x03U] = 0xFFU;
-  PortData outputs{};
-  TEST_ASSERT_TRUE(device.readOutputs(outputs).ok());
+  TEST_ASSERT_TRUE(device.writeRegister(0x03U, 0xFFU).ok());
   TEST_ASSERT_EQUAL_HEX8(allWritableExcept(PAIR_OUTPUTS), device.shadowValidPairs());
   clearTransactions(bus);
 
@@ -1689,7 +1693,7 @@ void test_release_last_output_needs_no_latch_shadow() {
   TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.uncertainPairs());
 }
 
-void test_ordinary_pair_reads_fence_only_the_externally_changed_shadow_pair() {
+void test_a_changed_pair_ends_the_trust_in_all_pairs() {
   static constexpr uint8_t PAIRS[] = {
       PAIR_OUTPUTS,
       PAIR_POLARITY,
@@ -1718,16 +1722,17 @@ void test_ordinary_pair_reads_fence_only_the_externally_changed_shadow_pair() {
     if (PAIRS[index] == PAIR_POLARITY) observedValue = observed.registers.polarity;
     if (PAIRS[index] == PAIR_DIRECTIONS) observedValue = observed.registers.directions;
     TEST_ASSERT_EQUAL_HEX16(POR_VALUES[index], observedValue);
-    TEST_ASSERT_EQUAL_HEX8(allWritableExcept(PAIRS[index]),
-                           device.shadowValidPairs());
+    TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.shadowValidPairs());
 
     const uint32_t beforeRmw = busTraffic(bus);
-    TEST_ASSERT_TRUE(attemptCachedRmw(device, PAIRS[index]).is(Err::SHADOW_INVALID));
+    for (uint8_t pair : PAIRS) {
+      TEST_ASSERT_TRUE(attemptCachedRmw(device, pair).is(Err::SHADOW_INVALID));
+    }
     assertBusSilentSince(bus, beforeRmw);
   }
 }
 
-void test_named_and_raw_reads_fence_the_whole_pair_on_any_observed_mismatch() {
+void test_named_and_raw_reads_end_the_trust_on_any_observed_mismatch() {
   static constexpr uint8_t REGS[] = {
       cmd::REG_OUTPUT_PORT_0,
       cmd::REG_POLARITY_INV_0,
@@ -1762,16 +1767,16 @@ void test_named_and_raw_reads_fence_the_whole_pair_on_any_observed_mismatch() {
       TEST_ASSERT_TRUE(status.ok());
       TEST_ASSERT_EQUAL_HEX8(bus.regs[REGS[index]], values[0]);
       TEST_ASSERT_EQUAL_UINT(1U, bus.transactionCount);
-      TEST_ASSERT_EQUAL_HEX8(allWritableExcept(PAIRS[index]),
-                             device.shadowValidPairs());
+      TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.shadowValidPairs());
       TEST_ASSERT_EQUAL_HEX8(
           PAIRS[index],
           static_cast<uint8_t>(device.lastObservedState().mismatchPairs &
                                PAIRS[index]));
 
       const uint32_t beforeRmw = busTraffic(bus);
-      TEST_ASSERT_TRUE(
-          attemptCachedRmw(device, PAIRS[index]).is(Err::SHADOW_INVALID));
+      for (uint8_t pair : PAIRS) {
+        TEST_ASSERT_TRUE(attemptCachedRmw(device, pair).is(Err::SHADOW_INVALID));
+      }
       assertBusSilentSince(bus, beforeRmw);
     }
   }
@@ -2925,6 +2930,508 @@ void test_wire_init_reports_begin_failure() {
   TEST_ASSERT_TRUE(transport::initWire(8, 9, 400000U, 50U));
 }
 
+// Times from DriverBench rules/driver/v1/vectors.json, group deadline.
+void test_time_limit_counts_from_start_up_to_49_days() {
+  struct Poll { uint32_t nowMs; bool expired; };
+  static constexpr struct {
+    uint32_t startMs;
+    uint32_t limitMs;
+    Poll polls[5];
+    size_t count;
+  } CASES[] = {
+      {1000U, 500U, {{1000U, false}, {1499U, false}, {1500U, true}, {1501U, true}}, 4U},
+      {4294967096U, 500U, {{4294967295U, false}, {0U, false}, {299U, false}, {300U, true}}, 4U},
+      {4294966796U, 500U, {{4294967295U, false}, {0U, true}}, 2U},
+      {0U, 1U, {{0U, false}, {1U, true}}, 2U},
+      {1000U, 500U, {{2142721000U, true}}, 1U},   // 24.8 days
+      {1000U, 500U, {{2151361000U, true}}, 1U},   // 24.9 days
+      {1000U, 500U, {{2147485147U, true}}, 1U},   // 2^31 - 1 ms after the limit
+      {1000U, 500U, {{2147485148U, true}}, 1U},
+      {1000U, 500U, {{2147485149U, true}}, 1U},
+      {1000U, 500U, {{4294081000U, true}}, 1U},   // 49.7 days
+      {1000U, 500U, {{4294908295U, true}}, 1U},   // longest allowed gap
+      {1000U, 500U, {{1500U, true}, {2151361500U, true}, {4294081500U, true},
+                     {1000U, true}, {1499U, true}}, 5U},
+      {4294962296U, 60000U, {{4294963296U, false}, {2151356000U, true}}, 2U},
+      // A little older than the start counts as the start.
+      {1000U, 500U, {{991U, false}, {1000U, false}, {1499U, false}, {1500U, true}}, 4U},
+      {5U, 20U, {{4294967292U, false}, {5U, false}, {24U, false}, {25U, true}}, 4U},
+      {100000U, 500U, {{40000U, false}, {100499U, false}, {100500U, true}}, 3U}};
+
+  for (const auto& test : CASES) {
+    FakeBus bus;
+    PCA9555::PCA9555 device;
+    TEST_ASSERT_TRUE(device.bind(makeConfig(bus)).ok());
+    TEST_ASSERT_TRUE(device.startApplyImage(21U, image(), test.startMs,
+                                            test.limitMs).inProgress());
+    bool ended = false;
+    for (size_t i = 0U; i < test.count; ++i) {
+      const bool last = i + 1U == test.count;
+      const uint8_t budget = test.polls[i].expired || last ? 255U : 0U;
+      uint8_t used = 9U;
+      const Status status =
+          device.pollOperation(21U, test.polls[i].nowMs, budget, used);
+      TEST_ASSERT_EQUAL_UINT8(0U, used);
+      if (ended) {
+        TEST_ASSERT_TRUE(status.is(Err::BUSY));
+      } else {
+        TEST_ASSERT_TRUE(status.is(test.polls[i].expired ? Err::TIMEOUT
+                                                         : Err::IN_PROGRESS));
+        ended = test.polls[i].expired;
+      }
+    }
+    TEST_ASSERT_EQUAL_UINT32(0U, busTraffic(bus));
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OperationOutcome::TIMED_OUT),
+                            static_cast<uint8_t>(takeResult(device, 21U).outcome));
+  }
+}
+
+void test_older_poll_time_gives_no_longer_transfer_timeout() {
+  FakeBus bus;
+  PCA9555::PCA9555 device;
+  Config config = makeConfig(bus);
+  config.i2cTimeoutMs = 1000U;
+  TEST_ASSERT_TRUE(device.bind(config).ok());
+  TEST_ASSERT_TRUE(device.startVerifyImage(22U, image(), 1000U, 90U).inProgress());
+  uint8_t used = 0U;
+  TEST_ASSERT_TRUE(device.pollOperation(22U, 400U, 1U, used).inProgress());
+  TEST_ASSERT_EQUAL_UINT32(90U, bus.transactions[0].timeoutMs);
+}
+
+void test_late_poll_runs_only_the_owed_pointer_park() {
+  // 2^31 ms and 49.6 days after the limit at 110.
+  static constexpr uint32_t LATE[] = {0x8000006EU, 4290000000U};
+  for (uint32_t late : LATE) {
+    FakeBus bus;
+    PCA9555::PCA9555 device;
+    TEST_ASSERT_TRUE(device.bind(makeConfig(bus)).ok());
+    TEST_ASSERT_TRUE(device.startReadInputs(23U, 100U, 10U).inProgress());
+    uint8_t used = 0U;
+    TEST_ASSERT_TRUE(device.pollOperation(23U, 100U, 1U, used).inProgress());
+    TEST_ASSERT_TRUE(device.pollOperation(23U, late, 0U, used).inProgress());
+    TEST_ASSERT_EQUAL_UINT(1U, bus.transactionCount);
+    TEST_ASSERT_TRUE(device.pollOperation(23U, late, 255U, used).is(Err::TIMEOUT));
+    TEST_ASSERT_EQUAL_UINT8(1U, used);
+    TEST_ASSERT_EQUAL_UINT(2U, bus.transactionCount);
+    TEST_ASSERT_EQUAL_UINT32(10U, bus.transactions[1].timeoutMs);
+    const OperationResult result = takeResult(device, 23U);
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OperationOutcome::TIMED_OUT),
+                            static_cast<uint8_t>(result.outcome));
+    TEST_ASSERT_TRUE(result.cleanupAfterDeadline);
+    TEST_ASSERT_FALSE(result.cleanupRequired);
+  }
+}
+
+void test_invalidate_device_state_sends_nothing_and_drops_all_trust() {
+  FakeBus bus;
+  PCA9555::PCA9555 device;
+  TEST_ASSERT_TRUE(device.invalidateDeviceState().is(Err::NOT_INITIALIZED));
+  const RegisterImage wanted = image();
+  bindAndApply(device, bus, wanted);
+  TEST_ASSERT_TRUE(device.lastObservedState().valid(PAIR_ALL));
+  bus.regs[2] = 0x00U;
+  PortData outputs;
+  TEST_ASSERT_TRUE(device.readOutputs(outputs).ok());
+  TEST_ASSERT_EQUAL_HEX8(PAIR_OUTPUTS, device.lastObservedState().mismatchPairs);
+  TEST_ASSERT_TRUE(device.invalidateDeviceState().ok());
+  TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.lastObservedState().mismatchPairs);
+  (void)applyImage(device, bus, wanted, 20U);
+  const uint32_t successes = device.totalSuccess();
+
+  // A running operation owns the state.
+  TEST_ASSERT_TRUE(device.startVerifyImage(24U, wanted, 0U, 100U).inProgress());
+  const Status active = device.invalidateDeviceState();
+  TEST_ASSERT_TRUE(active.is(Err::BUSY));
+  TEST_ASSERT_EQUAL_INT32(static_cast<int32_t>(BusyDetail::OPERATION_ACTIVE),
+                          active.detail);
+  TEST_ASSERT_TRUE(device.operationActive());
+  TEST_ASSERT_EQUAL_HEX8(PAIR_ALL_WRITABLE, device.shadowValidPairs());
+  TEST_ASSERT_TRUE(device.cancelOperation(24U).ok());
+
+  // A pending result stays.
+  fakePowerCycle(bus);
+  clearTransactions(bus);
+  TEST_ASSERT_TRUE(device.invalidateDeviceState().ok());
+  TEST_ASSERT_TRUE(takeResult(device, 24U).status.is(Err::CANCELLED));
+  TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.shadowValidPairs());
+  TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.lastObservedState().validPairs);
+  TEST_ASSERT_TRUE(device.writePin(Pin::P00, true).is(Err::SHADOW_INVALID));
+  TEST_ASSERT_TRUE(device.setDirection(Pin::P00, Direction::INPUT_MODE)
+                       .is(Err::SHADOW_INVALID));
+  TEST_ASSERT_TRUE(device.setPinPolarity(Pin::P00, true).is(Err::SHADOW_INVALID));
+  TEST_ASSERT_EQUAL_UINT(0U, bus.transactionCount);
+  TEST_ASSERT_EQUAL_UINT32(successes, device.totalSuccess());
+  TEST_ASSERT_TRUE(device.isBound());
+
+  // The old settings are no longer a basis for a comparison, and an old
+  // contradiction is gone too.
+  ObservedState observed;
+  TEST_ASSERT_TRUE(device.readObservedState(observed).ok());
+  TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, observed.mismatchPairs);
+  TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.shadowValidPairs());
+
+  (void)applyImage(device, bus, wanted, 25U, 200U);
+  TEST_ASSERT_TRUE(device.writePin(Pin::P00, true).ok());
+
+  // An ambiguous write keeps its own, stronger mark.
+  armWriteFault(bus, 0x02U, TransportCode::TIMEOUT,
+                WriteEffect::MAY_HAVE_COMMITTED, 1U);
+  TEST_ASSERT_TRUE(device.writeOutputs(PortData{}).is(Err::I2C_TIMEOUT));
+  TEST_ASSERT_TRUE(device.invalidateDeviceState().ok());
+  TEST_ASSERT_TRUE(device.writePin(Pin::P00, true).is(Err::STATE_UNCERTAIN));
+}
+
+void test_restart_seen_late_in_a_verify_ends_trust_in_earlier_pairs() {
+  FakeBus bus;
+  PCA9555::PCA9555 device;
+  const RegisterImage wanted{0xA55AU, 0x0000U, 0xF00FU};
+  bindAndApply(device, bus, wanted);
+  TEST_ASSERT_TRUE(device.startVerifyImage(26U, wanted, 0U, 100U).inProgress());
+  uint8_t used = 0U;
+  TEST_ASSERT_TRUE(device.pollOperation(26U, 0U, 1U, used).inProgress());
+  fakePowerCycle(bus);  // After the latches were read and matched.
+  TEST_ASSERT_TRUE(device.pollOperation(26U, 1U, 255U, used).is(Err::VERIFY_MISMATCH));
+  const OperationResult result = takeResult(device, 26U);
+  TEST_ASSERT_EQUAL_HEX8(PAIR_DIRECTIONS, result.mismatchPairs);
+  TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, result.shadowValidPairs);
+  TEST_ASSERT_TRUE(device.writePin(Pin::P00, true).is(Err::SHADOW_INVALID));
+}
+
+void test_each_changed_pair_is_reported_after_the_trust_has_ended() {
+  {
+    FakeBus bus;
+    PCA9555::PCA9555 device;
+    bindAndApply(device, bus, image());
+    fakePowerCycle(bus);
+    ObservedState observed;
+    TEST_ASSERT_TRUE(device.readObservedState(observed).ok());
+    TEST_ASSERT_EQUAL_HEX8(PAIR_ALL_WRITABLE, observed.mismatchPairs);
+    TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.shadowValidPairs());
+    // The chip's value is the last known one now.
+    TEST_ASSERT_TRUE(device.readObservedState(observed).ok());
+    TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, observed.mismatchPairs);
+
+    // A new binding knows nothing about the chip.
+    (void)applyImage(device, bus, image(), 30U);
+    fakePowerCycle(bus);
+    bus.regs[2] = 0x00U;
+    TEST_ASSERT_TRUE(device.bind(makeConfig(bus)).ok());
+    TEST_ASSERT_TRUE(device.readObservedState(observed).ok());
+    TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, observed.mismatchPairs);
+  }
+  {
+    // One byte is enough to see it.
+    FakeBus bus;
+    PCA9555::PCA9555 device;
+    bindAndApply(device, bus, image());
+    fakePowerCycle(bus);
+    uint8_t value = 0U;
+    TEST_ASSERT_TRUE(device.readRegister(0x02U, value).ok());
+    TEST_ASSERT_TRUE(device.readRegister(0x04U, value).ok());
+    TEST_ASSERT_TRUE(device.readRegister(0x06U, value).ok());
+    TEST_ASSERT_EQUAL_HEX8(PAIR_ALL_WRITABLE, device.lastObservedState().mismatchPairs);
+  }
+  {
+    // A one-port write is no known pair, so the next read is no contradiction.
+    FakeBus bus;
+    PCA9555::PCA9555 device;
+    bindAndApply(device, bus, image());
+    bus.regs[0x06U] = 0xFFU;
+    PortData data;
+    TEST_ASSERT_TRUE(device.getConfiguration(data).ok());
+    TEST_ASSERT_TRUE(device.writeOutput(Port::PORT_0, 0x11U).ok());
+    TEST_ASSERT_TRUE(device.readOutputs(data).ok());
+    TEST_ASSERT_EQUAL_HEX16(0xA511U, data.combined());
+    TEST_ASSERT_EQUAL_HEX8(PAIR_DIRECTIONS, device.lastObservedState().mismatchPairs);
+  }
+}
+
+void test_writes_drop_values_read_before_them() {
+  struct Write {
+    Status (*run)(PCA9555::PCA9555&);
+    uint8_t reg;
+    uint8_t lost;
+  };
+  static constexpr Write WRITES[] = {
+      {[](PCA9555::PCA9555& d) { return d.writeOutputs(PortData{}); },
+       0x02U, PAIR_INPUTS | PAIR_OUTPUTS},
+      {[](PCA9555::PCA9555& d) { return d.writeOutput(Port::PORT_1, 0U); },
+       0x03U, PAIR_INPUTS | PAIR_OUTPUTS},
+      {[](PCA9555::PCA9555& d) { return d.setPolarity(PortData{}); },
+       0x04U, PAIR_INPUTS | PAIR_POLARITY},
+      {[](PCA9555::PCA9555& d) { return d.writeRegister(0x05U, 0xFFU); },
+       0x05U, PAIR_INPUTS | PAIR_POLARITY},
+      {[](PCA9555::PCA9555& d) { return d.setConfiguration(PortData{0xFFU, 0xFFU}); },
+       0x06U, PAIR_INPUTS | PAIR_DIRECTIONS}};
+  for (const Write& write : WRITES) {
+    FakeBus bus;
+    PCA9555::PCA9555 device;
+    bindAndApply(device, bus, image());
+    TEST_ASSERT_EQUAL_HEX8(PAIR_ALL, device.lastObservedState().validPairs);
+
+    armWriteFault(bus, write.reg, TransportCode::NACK_ADDRESS,
+                  WriteEffect::NOT_ATTEMPTED, 0U);
+    TEST_ASSERT_TRUE(write.run(device).is(Err::I2C_NACK_ADDR));
+    TEST_ASSERT_EQUAL_HEX8(PAIR_ALL, device.lastObservedState().validPairs);
+
+    TEST_ASSERT_TRUE(write.run(device).ok());
+    TEST_ASSERT_EQUAL_HEX8(PAIR_ALL & ~write.lost, device.lastObservedState().validPairs);
+
+    (void)applyImage(device, bus, image(), 27U, 200U);
+    armWriteFault(bus, write.reg, TransportCode::TIMEOUT,
+                  WriteEffect::MAY_HAVE_COMMITTED, 0U);
+    TEST_ASSERT_TRUE(write.run(device).is(Err::I2C_TIMEOUT));
+    TEST_ASSERT_EQUAL_HEX8(PAIR_ALL & ~write.lost, device.lastObservedState().validPairs);
+  }
+}
+
+void test_pointer_park_is_the_literal_byte_02h() {
+  FakeBus bus;
+  PCA9555::PCA9555 device;
+  TEST_ASSERT_TRUE(device.bind(makeConfig(bus)).ok());
+  PortData inputs;
+  uint16_t combined = 0U;
+  uint8_t value = 0U;
+  uint8_t values[2] = {};
+  Level level = Level::LOW_LEVEL;
+  bool high = false;
+  TEST_ASSERT_TRUE(device.readInputs(inputs).ok());
+  TEST_ASSERT_TRUE(device.readInputsAndClearInterrupt(combined).ok());
+  TEST_ASSERT_TRUE(device.clearInterrupts().ok());
+  TEST_ASSERT_TRUE(device.readInput(Port::PORT_1, value).ok());
+  TEST_ASSERT_TRUE(device.readPin(Pin::P00, level).ok());
+  TEST_ASSERT_TRUE(device.readPin(Pin::P17, high).ok());
+  TEST_ASSERT_TRUE(device.readRegister(0x00U, value).ok());
+  TEST_ASSERT_TRUE(device.readRegisters(0x01U, values, 2U).ok());
+  (void)applyImage(device, bus, image(), 28U);
+  TEST_ASSERT_TRUE(device.startReadInputs(29U, 0U, 10U).inProgress());
+  uint8_t used = 0U;
+  TEST_ASSERT_TRUE(device.pollOperation(29U, 0U, 2U, used).ok());
+  (void)takeResult(device, 29U);
+
+  size_t parks = 0U;
+  for (size_t i = 0U; i < bus.transactionCount; ++i) {
+    const FakeTransaction& read = bus.transactions[i];
+    if (read.type != 'R' || read.reg > 0x01U) continue;
+    TEST_ASSERT_TRUE(i + 1U < bus.transactionCount);
+    const FakeTransaction& park = bus.transactions[i + 1U];
+    TEST_ASSERT_EQUAL_CHAR('W', park.type);
+    TEST_ASSERT_EQUAL_UINT(1U, park.txLen);
+    TEST_ASSERT_EQUAL_HEX8(0x02U, park.tx[0]);
+    ++parks;
+  }
+  TEST_ASSERT_EQUAL_UINT(10U, parks);
+  TEST_ASSERT_TRUE(device.applyInterruptErrataWorkaround().ok());
+  TEST_ASSERT_EQUAL_HEX8(0x02U, bus.transactions[bus.transactionCount - 1U].tx[0]);
+  TEST_ASSERT_EQUAL_HEX8(0x02U, bus.pointer);
+}
+
+void test_failed_read_and_park_return_the_read_error_and_keep_the_park_error() {
+  FakeBus bus;
+  Config config = makeConfig(bus);
+  config.i2cWrite = [](uint8_t, const uint8_t*, size_t, uint32_t, void*) {
+    return TransportResult::Error(TransportCode::BUS_ERROR, -71);
+  };
+  PCA9555::PCA9555 device;
+  TEST_ASSERT_TRUE(device.bind(config).ok());
+  armReadFault(bus, 0x00U, TransportCode::TIMEOUT, 0U, -70);
+  PortData inputs{0x12U, 0x34U};
+  const Status status = device.readInputs(inputs);
+  TEST_ASSERT_TRUE(status.is(Err::I2C_TIMEOUT));
+  TEST_ASSERT_EQUAL_INT32(-70, status.detail);
+  TEST_ASSERT_EQUAL_HEX16(0x3412U, inputs.combined());
+  TEST_ASSERT_TRUE(device.lastError().is(Err::I2C_BUS));
+  TEST_ASSERT_EQUAL_INT32(-71, device.lastError().detail);
+  TEST_ASSERT_EQUAL_UINT32(2U, device.totalFailures());
+}
+
+struct BusPair {
+  FakeBus chip[2];  // 0x20 and 0x21 on one bus.
+};
+
+void test_two_devices_on_one_bus_do_not_change_each_other() {
+  BusPair both;
+  both.chip[1].address = 0x21U;
+  both.chip[1].regs[0] = 0x0FU;
+  Config config = makeConfig(both.chip[0]);
+  config.i2cUser = &both;
+  config.i2cWrite = [](uint8_t address, const uint8_t* data, size_t len,
+                       uint32_t timeoutMs, void* user) {
+    return fakeWrite(address, data, len, timeoutMs,
+                     &static_cast<BusPair*>(user)->chip[address & 1U]);
+  };
+  config.i2cWriteRead = [](uint8_t address, const uint8_t* tx, size_t txLen,
+                           uint8_t* rx, size_t rxLen, uint32_t timeoutMs, void* user) {
+    return fakeWriteRead(address, tx, txLen, rx, rxLen, timeoutMs,
+                         &static_cast<BusPair*>(user)->chip[address & 1U]);
+  };
+  PCA9555::PCA9555 first;
+  PCA9555::PCA9555 second;
+  TEST_ASSERT_TRUE(first.bind(config).ok());
+  config.i2cAddress = 0x21U;
+  TEST_ASSERT_TRUE(second.bind(config).ok());
+
+  // Both operations run in turns, the first chip fails in the middle.
+  const RegisterImage imageA{0x1234U, 0x0000U, 0xFF00U};
+  const RegisterImage imageB{0xC0DEU, 0x00FFU, 0x0FF0U};
+  TEST_ASSERT_TRUE(first.startApplyImage(31U, imageA, 0U, 100U).inProgress());
+  TEST_ASSERT_TRUE(second.startApplyImage(32U, imageB, 0U, 200U).inProgress());
+  uint8_t used = 0U;
+  TEST_ASSERT_TRUE(first.pollOperation(31U, 0U, 1U, used).inProgress());
+  TEST_ASSERT_TRUE(second.pollOperation(32U, 0U, 1U, used).inProgress());
+  armWriteFault(both.chip[0], 0x04U, TransportCode::TIMEOUT,
+                WriteEffect::MAY_HAVE_COMMITTED, 1U);
+  TEST_ASSERT_TRUE(first.pollOperation(31U, 1U, 1U, used).is(Err::I2C_TIMEOUT));
+  TEST_ASSERT_TRUE(second.pollOperation(32U, 1U, 255U, used).ok());
+  TEST_ASSERT_EQUAL_UINT8(7U, used);
+
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OperationOutcome::INDETERMINATE),
+                          static_cast<uint8_t>(takeResult(first, 31U).outcome));
+  TEST_ASSERT_EQUAL_HEX8(PAIR_OUTPUTS, first.shadowValidPairs());
+  TEST_ASSERT_EQUAL_HEX8(PAIR_POLARITY, first.uncertainPairs());
+  TEST_ASSERT_EQUAL_UINT32(1U, first.totalFailures());
+
+  const OperationResult good = takeResult(second, 32U);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OperationOutcome::SUCCEEDED),
+                          static_cast<uint8_t>(good.outcome));
+  TEST_ASSERT_EQUAL_HEX16(0xFFF0U, good.observed.inputs);  // 0x0F inverted.
+  TEST_ASSERT_EQUAL_HEX8(PAIR_ALL_WRITABLE, second.shadowValidPairs());
+  TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, second.uncertainPairs());
+  TEST_ASSERT_EQUAL_UINT32(0U, second.totalFailures());
+  TEST_ASSERT_TRUE(second.state() == DriverState::READY);
+
+  TEST_ASSERT_TRUE(first.invalidateDeviceState().ok());
+  TEST_ASSERT_TRUE(first.writePin(Pin::P00, true).is(Err::SHADOW_INVALID));
+  TEST_ASSERT_TRUE(second.writePin(Pin::P00, true).ok());
+  TEST_ASSERT_EQUAL_HEX8(0xDFU, both.chip[1].regs[2]);
+  TEST_ASSERT_EQUAL_HEX8(0x34U, both.chip[0].regs[2]);
+  for (const FakeBus& chip : both.chip) {
+    for (size_t i = 0U; i < chip.transactionCount; ++i) {
+      TEST_ASSERT_EQUAL_HEX8(chip.address, chip.transactions[i].address);
+    }
+  }
+}
+
+void test_input_update_preloads_latches_for_an_output_on_port_1_alone() {
+  FakeBus bus;
+  PCA9555::PCA9555 device;
+  bindAndApply(device, bus, RegisterImage{0x5AFCU, 0x0000U, 0xFEFEU});
+  fakePowerCycle(bus);
+  clearTransactions(bus);
+  TEST_ASSERT_TRUE(device.configureInputBits(0x0001U).ok());
+  assertInputUpdate(device, bus, 0xFFU, 0xFEU);
+}
+
+void test_bool_overloads_and_port_setters_keep_their_sense() {
+  FakeBus bus;
+  PCA9555::PCA9555 device;
+  bindAndApply(device, bus, RegisterImage{0x0000U, 0x0000U, 0xFFFFU});
+  bool flag = true;
+  TEST_ASSERT_TRUE(device.setPinDirection(Pin::P11, false).ok());
+  TEST_ASSERT_EQUAL_HEX8(0xFDU, bus.regs[7]);
+  TEST_ASSERT_TRUE(device.getPinDirection(Pin::P11, flag).ok());
+  TEST_ASSERT_FALSE(flag);
+  TEST_ASSERT_TRUE(device.setPinDirection(Pin::P11, true).ok());
+  TEST_ASSERT_EQUAL_HEX8(0xFFU, bus.regs[7]);
+  TEST_ASSERT_TRUE(device.getPinDirection(Pin::P11, flag).ok());
+  TEST_ASSERT_TRUE(flag);
+
+  TEST_ASSERT_TRUE(device.writePin(Pin::P02, true).ok());
+  TEST_ASSERT_EQUAL_HEX8(0x04U, bus.regs[2]);
+  TEST_ASSERT_TRUE(device.readOutputPin(Pin::P02, flag).ok());
+  TEST_ASSERT_TRUE(flag);
+  TEST_ASSERT_TRUE(device.preloadOutput(Pin::P02, false).ok());
+  TEST_ASSERT_EQUAL_HEX8(0x00U, bus.regs[2]);
+  TEST_ASSERT_TRUE(device.readOutputPin(Pin::P02, flag).ok());
+  TEST_ASSERT_FALSE(flag);
+
+  TEST_ASSERT_TRUE(device.setPinPolarity(Pin::P17, true).ok());
+  TEST_ASSERT_EQUAL_HEX8(0x80U, bus.regs[5]);
+  TEST_ASSERT_TRUE(device.getPinPolarity(Pin::P17, flag).ok());
+  TEST_ASSERT_TRUE(flag);
+  // The input register already contains the inversion, the driver adds none.
+  Level level = Level::HIGH_LEVEL;
+  TEST_ASSERT_TRUE(device.readPin(Pin::P17, level).ok());
+  TEST_ASSERT_TRUE(level == Level::LOW_LEVEL);
+  TEST_ASSERT_TRUE(device.readPin(Pin::P16, flag).ok());
+  TEST_ASSERT_TRUE(flag);
+  TEST_ASSERT_TRUE(device.setPinPolarity(Pin::P17, false).ok());
+  TEST_ASSERT_EQUAL_HEX8(0x00U, bus.regs[5]);
+
+  // A port write is part of the next cached update, a port read fills its half.
+  TEST_ASSERT_TRUE(device.setPortPolarity(Port::PORT_0, 0x12U).ok());
+  TEST_ASSERT_TRUE(device.setInvertBits(0x8000U).ok());
+  TEST_ASSERT_EQUAL_HEX8(0x12U, bus.regs[4]);
+  TEST_ASSERT_EQUAL_HEX8(0x80U, bus.regs[5]);
+  uint8_t value = 0U;
+  TEST_ASSERT_TRUE(device.readInput(Port::PORT_1, value).ok());
+  TEST_ASSERT_EQUAL_HEX8(0x7FU, value);
+  TEST_ASSERT_TRUE(device.readInput(Port::PORT_0, value).ok());
+  TEST_ASSERT_EQUAL_HEX8(0xEDU, value);
+  TEST_ASSERT_EQUAL_HEX16(0x7FEDU, device.lastObservedState().inputs);
+}
+
+void test_configuration_preloads_all_latches_and_stops_after_a_failed_preload() {
+  FakeBus bus;
+  PCA9555::PCA9555 device;
+  bindAndApply(device, bus, RegisterImage{0x5AFCU, 0x0000U, 0xFFFFU});
+  fakePowerCycle(bus);
+  clearTransactions(bus);
+  armWriteFault(bus, 0x02U, TransportCode::NACK_ADDRESS,
+                WriteEffect::NOT_ATTEMPTED, 0U);
+  TEST_ASSERT_TRUE(device.setConfiguration(PortData{0xFEU, 0xFFU}).is(Err::I2C_NACK_ADDR));
+  TEST_ASSERT_EQUAL_UINT(1U, bus.transactionCount);
+  TEST_ASSERT_TRUE(device.setConfiguration(PortData{0xFEU, 0xFFU}).ok());
+  TEST_ASSERT_EQUAL_UINT(3U, bus.transactionCount);
+  assertPairWrite(bus, 1U, 0x02U, 0xFCU, 0x5AU);
+  assertPairWrite(bus, 2U, 0x06U, 0xFEU, 0xFFU);
+  bus.nowMs = 4321U;
+  TEST_ASSERT_TRUE(device.setPolarity(PortData{}).ok());
+  TEST_ASSERT_EQUAL_UINT32(4321U, device.lastOkMs());
+}
+
+void test_not_attempted_with_accepted_data_bytes_is_uncertain() {
+  FakeBus bus;
+  PCA9555::PCA9555 device;
+  bindAndApply(device, bus);
+  armWriteFault(bus, 0x02U, TransportCode::NACK_DATA,
+                WriteEffect::NOT_ATTEMPTED, 1U);
+  bus.fault.result.completedTxBytes = 2U;
+  TEST_ASSERT_TRUE(device.writeOutputs(PortData{}).is(Err::I2C_NACK_DATA));
+  TEST_ASSERT_EQUAL_HEX8(PAIR_OUTPUTS, device.uncertainPairs());
+}
+
+// Literal values read from TI SCPS131J. tools/check_driver_tables.py finds each
+// constant that has no row here.
+void test_command_table_matches_the_data_sheet() {
+  struct Row { const char* name; uint8_t value; uint8_t literal; const char* place; };
+#define CONSTANT(name, literal, place) {#name, cmd::name, literal, "SCPS131J " place}
+  const Row rows[] = {
+      CONSTANT(REG_INPUT_PORT_0, 0x00U, "Table 8-3"),
+      CONSTANT(REG_INPUT_PORT_1, 0x01U, "Table 8-3"),
+      CONSTANT(REG_OUTPUT_PORT_0, 0x02U, "Table 8-3"),
+      CONSTANT(REG_OUTPUT_PORT_1, 0x03U, "Table 8-3"),
+      CONSTANT(REG_POLARITY_INV_0, 0x04U, "Table 8-3"),
+      CONSTANT(REG_POLARITY_INV_1, 0x05U, "Table 8-3"),
+      CONSTANT(REG_CONFIG_PORT_0, 0x06U, "Table 8-3"),
+      CONSTANT(REG_CONFIG_PORT_1, 0x07U, "Table 8-3"),
+      CONSTANT(DEFAULT_OUTPUT, 0xFFU, "Table 8-5"),
+      CONSTANT(DEFAULT_POLARITY, 0x00U, "Table 8-6"),
+      CONSTANT(DEFAULT_CONFIG, 0xFFU, "Table 8-7"),
+      CONSTANT(BASE_ADDRESS, 0x20U, "Table 8-2"),
+      CONSTANT(MAX_ADDRESS, 0x27U, "Table 8-2"),
+      CONSTANT(NUM_REGISTER_PAIRS, 4U, "8.5.2.4.1"),
+      CONSTANT(NUM_REGISTERS, 8U, "8.5.2.4.1"),
+      CONSTANT(PINS_PER_PORT, 8U, "8.1"),
+      CONSTANT(TOTAL_PINS, 16U, "8.1"),
+      CONSTANT(ERRATA_SAFE_CMD, 0x02U, "8.4.1.1.3, any command except 00h"),
+  };
+#undef CONSTANT
+  for (const Row& row : rows) {
+    TEST_ASSERT_EQUAL_HEX8_MESSAGE(row.literal, row.value, row.name);
+  }
+}
+
 void test_cli_port_direction_aliases_require_confirmation();
 void test_cli_stress_admission();
 
@@ -2971,8 +3478,8 @@ int main() {
   RUN_TEST(test_failed_input_preload_leaves_directions_untouched_after_por);
   RUN_TEST(test_failed_input_direction_write_preserves_preloaded_latches);
   RUN_TEST(test_release_last_output_needs_no_latch_shadow);
-  RUN_TEST(test_ordinary_pair_reads_fence_only_the_externally_changed_shadow_pair);
-  RUN_TEST(test_named_and_raw_reads_fence_the_whole_pair_on_any_observed_mismatch);
+  RUN_TEST(test_a_changed_pair_ends_the_trust_in_all_pairs);
+  RUN_TEST(test_named_and_raw_reads_end_the_trust_on_any_observed_mismatch);
   RUN_TEST(test_verify_caller_mismatch_preserves_a_truthful_protocol_shadow);
   RUN_TEST(test_verify_matching_external_image_reconciles_observation_and_shadow);
   RUN_TEST(test_nonzero_idempotent_cached_updates_reassert_and_report_transport_status);
@@ -3014,6 +3521,21 @@ int main() {
   RUN_TEST(test_wire_read_adapter_reports_command_phase_evidence);
   RUN_TEST(test_wire_adapter_probe_reports_address_nack_and_stays_health_neutral);
   RUN_TEST(test_wire_init_reports_begin_failure);
+  RUN_TEST(test_time_limit_counts_from_start_up_to_49_days);
+  RUN_TEST(test_older_poll_time_gives_no_longer_transfer_timeout);
+  RUN_TEST(test_late_poll_runs_only_the_owed_pointer_park);
+  RUN_TEST(test_invalidate_device_state_sends_nothing_and_drops_all_trust);
+  RUN_TEST(test_restart_seen_late_in_a_verify_ends_trust_in_earlier_pairs);
+  RUN_TEST(test_each_changed_pair_is_reported_after_the_trust_has_ended);
+  RUN_TEST(test_writes_drop_values_read_before_them);
+  RUN_TEST(test_pointer_park_is_the_literal_byte_02h);
+  RUN_TEST(test_failed_read_and_park_return_the_read_error_and_keep_the_park_error);
+  RUN_TEST(test_two_devices_on_one_bus_do_not_change_each_other);
+  RUN_TEST(test_input_update_preloads_latches_for_an_output_on_port_1_alone);
+  RUN_TEST(test_bool_overloads_and_port_setters_keep_their_sense);
+  RUN_TEST(test_configuration_preloads_all_latches_and_stops_after_a_failed_preload);
+  RUN_TEST(test_not_attempted_with_accepted_data_bytes_is_uncertain);
+  RUN_TEST(test_command_table_matches_the_data_sheet);
   RUN_TEST(test_cli_port_direction_aliases_require_confirmation);
   RUN_TEST(test_cli_stress_admission);
 

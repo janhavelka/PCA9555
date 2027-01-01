@@ -63,6 +63,8 @@ struct TransportResult {
 
 /// One terminal, synchronous I2C write attempt. The callback must not retry,
 /// recover the bus, retain pointers, or call the same driver recursively.
+/// ESP-IDF and Arduino-ESP32 can send clock pulses on SCL themselves when a
+/// transfer finds the bus busy. An adapter cannot prevent this.
 using I2cWriteFn = TransportResult (*)(uint8_t addr, const uint8_t* data,
                                        size_t len, uint32_t timeoutMs,
                                        void* user);

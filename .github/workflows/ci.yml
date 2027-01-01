@@ -73,6 +73,9 @@ jobs:
       - name: Check generated version header
         run: python scripts/generate_version.py check
 
+      - name: Compare driver tables with the code
+        run: python tools/check_driver_tables.py
+
       - name: Enforce core timing guard
         run: python tools/check_core_timing_guard.py
 

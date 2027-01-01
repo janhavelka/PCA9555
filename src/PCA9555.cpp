@@ -4,6 +4,7 @@ namespace PCA9555 {
 namespace {
 
 constexpr size_t MAX_BULK_LEN = 2U;
+constexpr size_t MAX_SEQUENCE_LEN = 2U * MAX_SEQUENCE_PAIRS;
 
 // A poll time up to this much older than the start time counts as the start.
 constexpr uint32_t OLDER_TIME_MS = 60000U;
@@ -379,7 +380,7 @@ Status PCA9555::_readRegs(uint8_t startReg, uint8_t* buf, size_t len,
     return busy(BusyDetail::OPERATION_ACTIVE, "cooperative operation owns device");
   }
   if (!validRegister(startReg) || buf == nullptr || len == 0U ||
-      len > MAX_BULK_LEN) {
+      len > MAX_SEQUENCE_LEN) {
     return Status::Error(Err::INVALID_PARAM, "invalid register read");
   }
   const uint8_t command = startReg;
@@ -388,7 +389,7 @@ Status PCA9555::_readRegs(uint8_t startReg, uint8_t* buf, size_t len,
   // Only a callback attempt can invalidate retained full-pair evidence. Local
   // preflight failures returned above (for example BUSY) leave the timestamped
   // historical observation intact.
-  if (!status.ok() && len == 2U) {
+  if (!status.ok() && len >= 2U) {
     _observed.validPairs = static_cast<uint8_t>(
         _observed.validPairs & ~pairForRegister(startReg));
   }
@@ -404,10 +405,10 @@ Status PCA9555::_writeRegs(uint8_t startReg, const uint8_t* buf, size_t len,
     return busy(BusyDetail::OPERATION_ACTIVE, "cooperative operation owns device");
   }
   if (!validRegister(startReg) || inputRegister(startReg) || buf == nullptr ||
-      len == 0U || len > MAX_BULK_LEN) {
+      len == 0U || len > MAX_SEQUENCE_LEN) {
     return Status::Error(Err::INVALID_PARAM, "invalid register write");
   }
-  uint8_t tx[3] = {startReg, 0U, 0U};
+  uint8_t tx[1U + MAX_SEQUENCE_LEN] = {startReg};
   for (size_t i = 0; i < len; ++i) tx[i + 1U] = buf[i];
   WriteEffect effect = WriteEffect::NOT_APPLICABLE;
   const Status status = _i2cWriteTracked(tx, len + 1U, effect);
@@ -421,7 +422,7 @@ Status PCA9555::_writeRegs(uint8_t startReg, const uint8_t* buf, size_t len,
   }
   if (effect == WriteEffect::MAY_HAVE_COMMITTED) {
     _invalidateShadowPair(affectedPair);
-  } else if (status.ok() && effect == WriteEffect::COMMITTED && len == 2U) {
+  } else if (status.ok() && effect == WriteEffect::COMMITTED && len >= 2U) {
     _establishShadowPair(affectedPair, intended);
   }
   return status;
@@ -1004,6 +1005,25 @@ Status PCA9555::readPin(Pin pin, bool& high) {
   return status;
 }
 
+Status PCA9555::readInputSequenceBlocking(PortData* samples, size_t count) {
+  const Status bound = _boundStatus();
+  if (!bound.ok()) return bound;
+  if (samples == nullptr || count == 0U || count > MAX_SEQUENCE_PAIRS) {
+    return Status::Error(Err::INVALID_PARAM, "invalid input sequence");
+  }
+  uint8_t data[MAX_SEQUENCE_LEN] = {};
+  bool readCompleted = false;
+  const Status status = _readInputRegisters(cmd::REG_INPUT_PORT_0, data,
+                                            2U * count, readCompleted);
+  if (readCompleted) {
+    for (size_t i = 0U; i < count; ++i) {
+      samples[i] = PortData{data[2U * i], data[2U * i + 1U]};
+    }
+    _recordPairObservation(PAIR_INPUTS, samples[count - 1U].combined(), _nowMs());
+  }
+  return status;
+}
+
 Status PCA9555::writeOutputs(const PortData& data) {
   return _writePair(cmd::REG_OUTPUT_PORT_0, data.combined());
 }
@@ -1014,6 +1034,21 @@ Status PCA9555::writeOutput(Port port, uint8_t value) {
   if (!validPort(port)) return Status::Error(Err::INVALID_PARAM, "invalid port");
   return _writePort(portRegister(cmd::REG_OUTPUT_PORT_0, port), value,
                     PAIR_OUTPUTS, withPort(_shadow.outputs, port, value));
+}
+
+Status PCA9555::writeOutputSequence(const PortData* values, size_t count) {
+  const Status bound = _boundStatus();
+  if (!bound.ok()) return bound;
+  if (values == nullptr || count == 0U || count > MAX_SEQUENCE_PAIRS) {
+    return Status::Error(Err::INVALID_PARAM, "invalid output sequence");
+  }
+  uint8_t data[MAX_SEQUENCE_LEN] = {};
+  for (size_t i = 0U; i < count; ++i) {
+    data[2U * i] = values[i].port0;
+    data[2U * i + 1U] = values[i].port1;
+  }
+  return _writeRegs(cmd::REG_OUTPUT_PORT_0, data, 2U * count, PAIR_OUTPUTS,
+                    values[count - 1U].combined());
 }
 
 Status PCA9555::readOutputs(PortData& data) {
@@ -1325,6 +1360,37 @@ Status PCA9555::writeRegisters(uint8_t startReg, const uint8_t* buf,
             (static_cast<uint16_t>(buf[0]) << 8U));
   }
   return _writeRegs(startReg, buf, len, pair, intended);
+}
+
+Status PCA9555::selectRegister(uint8_t reg) {
+  const Status clean = _shadowStatus(PAIR_NONE);
+  if (!clean.ok()) return clean;
+  if (!validRegister(reg)) {
+    return Status::Error(Err::INVALID_PARAM, "invalid register");
+  }
+  WriteEffect effect = WriteEffect::NOT_APPLICABLE;
+  return _i2cWriteTracked(&reg, 1U, effect);
+}
+
+Status PCA9555::readSelectedRegister(uint8_t* buf, size_t len) {
+  const Status clean = _shadowStatus(PAIR_NONE);
+  if (!clean.ok()) return clean;
+  if (buf == nullptr || len == 0U || len > MAX_SEQUENCE_LEN) {
+    return Status::Error(Err::INVALID_PARAM, "invalid register read");
+  }
+  if (_config.i2cRead == nullptr) {
+    return Status::Error(Err::UNSUPPORTED, "i2cRead callback not set");
+  }
+  uint8_t data[MAX_SEQUENCE_LEN] = {};
+  const TransportResult result = _config.i2cRead(
+      _config.i2cAddress, data, len, _config.i2cTimeoutMs, _config.i2cUser);
+  WriteEffect effect = WriteEffect::NOT_APPLICABLE;
+  const Status status =
+      _updateHealth(_mapTransportResult(result, 0U, len, false, effect));
+  if (status.ok()) {
+    for (size_t i = 0U; i < len; ++i) buf[i] = data[i];
+  }
+  return status;
 }
 
 Status PCA9555::applyInterruptErrataWorkaround() {

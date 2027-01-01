@@ -75,6 +75,12 @@ using I2cWriteReadFn = TransportResult (*)(
     uint8_t addr, const uint8_t* txData, size_t txLen, uint8_t* rxData,
     size_t rxLen, uint32_t timeoutMs, void* user);
 
+/// One terminal, synchronous read attempt without a command byte: address with
+/// the read bit, then rxLen bytes. Return TransportResult::Ok(0, rxLen).
+using I2cReadFn = TransportResult (*)(uint8_t addr, uint8_t* rxData,
+                                      size_t rxLen, uint32_t timeoutMs,
+                                      void* user);
+
 /// Optional monotonic millisecond source for health and synchronous observations.
 using NowMsFn = uint32_t (*)(void* user);
 
@@ -92,7 +98,7 @@ struct Config {
   I2cWriteFn i2cWrite = nullptr;
   /// Required one-attempt repeated-start write-read callback.
   I2cWriteReadFn i2cWriteRead = nullptr;
-  /// Opaque context forwarded to both I2C callbacks.
+  /// Opaque context forwarded to the I2C callbacks.
   void* i2cUser = nullptr;
 
   /// Health and synchronous observation timestamps default to zero without this hook.
@@ -104,6 +110,9 @@ struct Config {
   uint8_t i2cAddress = 0x20;
   /// Per-callback timeout in milliseconds.
   uint32_t i2cTimeoutMs = DEFAULT_I2C_TIMEOUT_MS;
+
+  /// Optional read callback, only for readSelectedRegister(). Gets i2cUser.
+  I2cReadFn i2cRead = nullptr;
 };
 
 }  // namespace PCA9555

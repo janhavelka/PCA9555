@@ -35,8 +35,10 @@ The PCA9555 auto-increments within the selected register pair only:
 | Polarity | `0x04` -> `0x05` | `0x05` -> `0x04` |
 | Configuration | `0x06` -> `0x07` | `0x07` -> `0x06` |
 
-Successive data bytes alternate within the selected pair. The library limits
-each direct transfer to one or two bytes. A bulk buffer follows wire order,
+Successive data bytes alternate within the selected pair, without a limit on
+their number (§§8.5.2.4.1–8.5.2.4.2). `writeOutputSequence()` and
+`readInputSequenceBlocking()` use this for up to 32 pairs. The direct register
+calls take one or two bytes. A bulk buffer follows wire order,
 so a two-byte transfer starting at an odd address handles Port 1 first.
 The two ports update or sample at separate times within the transfer.
 

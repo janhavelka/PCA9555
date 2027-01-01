@@ -43,11 +43,14 @@ CHIP_FUNCTIONS = {
     "§8.5.1 General call": None,
     "§8.5.2.1 Eight addresses": "bind",
     "§8.5.2.2 Command byte for eight registers": "readRegister",
+    "§8.5.2.2 Read without a command byte": "readSelectedRegister",
     "§8.5.2.3 Input port registers": "readInputs",
     "§8.5.2.3 Output port registers": "writeOutputs",
     "§8.5.2.3 Polarity inversion registers": "setPolarity",
     "§8.5.2.3 Configuration registers": "setConfiguration",
     "§8.5.2.4 Register pairs": "writeRegisters",
+    "§8.5.2.4.1 Many data bytes in one write": "writeOutputSequence",
+    "§8.5.2.4.2 Many data bytes in one read": "readInputSequenceBlocking",
 }
 
 texts: dict[str, str] = {}

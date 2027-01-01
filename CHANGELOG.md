@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `invalidateDeviceState()` tells the driver, without I2C, that the chip may have
   lost its settings. Cached updates are then refused until an image was applied or
   verified or the pair was written completely.
+- `writeOutputSequence()` writes up to 32 latch pairs in one transfer, and
+  `readInputSequenceBlocking()` reads up to 32 input pairs in one transfer.
+- `selectRegister()` and `readSelectedRegister()` read a register again without
+  its command byte. This needs the new optional `Config::i2cRead` callback.
 - The header lists all calls that write. The README lists the chip functions with
   their calls. `tools/check_driver_tables.py` compares both with the code, and the
   constants with literal values from the data sheet.

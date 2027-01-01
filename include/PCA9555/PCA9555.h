@@ -166,6 +166,10 @@ static constexpr uint8_t MAX_VERIFY_IMAGE_TRANSACTIONS = 3U;
 /// Maximum callbacks used by one complete cooperative input operation.
 static constexpr uint8_t MAX_READ_INPUTS_TRANSACTIONS = 2U;
 
+/// Maximum register pairs in one writeOutputSequence() or
+/// readInputSequenceBlocking() call. The chip itself has no limit.
+static constexpr size_t MAX_SEQUENCE_PAIRS = 32U;
+
 /// Exactly-once terminal evidence retained by a cooperative operation.
 /// outcome and status describe the whole operation, including input read and
 /// pointer cleanup. For APPLY_IMAGE, a terminal READ_INPUTS or POINTER_PARK
@@ -249,13 +253,15 @@ struct SettingsSnapshot {
 /// | setConfiguration(), setPortConfiguration(), configureInputBits(), setDirection(), setPinDirection() | Latches with their known value if a pin is an output, then directions | The same call with the old value |
 /// | configureOutputs(), configureOutputBits() | Latches, then directions. The pins start to drive | configureInputBits() |
 /// | setPolarity(), setPortPolarity(), setPinPolarity(), setInvertBits(), clearInvertBits() | Polarity. Only the values that are read change | The same call with the old value |
+/// | writeOutputSequence() | Latches, several times in one transfer. Pins that are outputs follow each value | writeOutputs() with the old value |
 /// | writeRegister(), writeRegisters() | One or two latch or polarity registers | The same call with the old value |
 /// | startApplyImage() | Later by pollOperation(): latches, polarity, directions | Apply the old image |
 /// | pollOperation() | The writes of the active operation, and the pointer park | See the start call |
 /// | startVerifyImage() | Later by pollOperation(): only the command byte of its reads | Not needed |
 /// | startReadInputs() | Later by pollOperation(): command byte 02h as pointer park | Not needed |
-/// | readInputs(), readInputsAndClearInterrupt(), clearInterrupts(), readInput(), readPin(), applyInterruptErrataWorkaround() | Command byte 02h as pointer park | Not needed |
+/// | readInputs(), readInputsAndClearInterrupt(), clearInterrupts(), readInput(), readPin(), readInputSequenceBlocking(), applyInterruptErrataWorkaround() | Command byte 02h as pointer park | Not needed |
 /// | readRegister(), readRegisters() | Command byte 02h as pointer park after an input port | Not needed |
+/// | selectRegister() | The given command byte | Not needed |
 /// | probe() | Command byte 06h | Not needed |
 class PCA9555 {
  public:
@@ -393,11 +399,28 @@ class PCA9555 {
   Status readPin(Pin pin, Level& level);
   /// Boolean compatibility overload for readPin().
   Status readPin(Pin pin, bool& high);
+  /// Read both input ports count times in one transfer, then park the pointer
+  /// (TI SCPS131J section 8.5.2.4.2). The samples follow each other at bus speed,
+  /// one pair every 18 clocks, 45 us at 400 kHz. The two ports of a pair are one
+  /// byte apart. Each byte clears the interrupt of its port.
+  /// count is 1 to MAX_SEQUENCE_PAIRS, otherwise Err::INVALID_PARAM. The transfer
+  /// has 3 + 2 * count bytes and must fit into Config::i2cTimeoutMs. Blocks for at
+  /// most two transfers. samples changes only if all pairs were read. Errors are
+  /// reported as in readInputs(). lastObservedState() holds the last pair.
+  Status readInputSequenceBlocking(PortData* samples, size_t count);
 
   /// Write the complete two-port output-latch pair in one callback.
   Status writeOutputs(const PortData& data);
   /// Write one port's output latch without adopting the other port as intent.
   Status writeOutput(Port port, uint8_t value);
+  /// Write count pairs to the output latches in one transfer (TI SCPS131J section
+  /// 8.5.2.4.1). Pins that are outputs follow each value at bus speed, one pair
+  /// every 18 clocks, 45 us at 400 kHz. Port 1 changes one byte after port 0.
+  /// count is 1 to MAX_SEQUENCE_PAIRS, otherwise Err::INVALID_PARAM. The transfer
+  /// has 2 + 2 * count bytes and must fit into Config::i2cTimeoutMs. The last pair
+  /// stays. After a failed transfer any of the values can be in the latches, see
+  /// uncertainPairs().
+  Status writeOutputSequence(const PortData* values, size_t count);
   /// Read the complete output-latch pair as observation.
   Status readOutputs(PortData& data);
   /// Read one port's output latch as observation.
@@ -498,6 +521,23 @@ class PCA9555 {
   Status writeRegister(uint8_t reg, uint8_t value);
   /// Write one or two pair-local Output or Polarity registers.
   Status writeRegisters(uint8_t startReg, const uint8_t* buf, size_t len);
+
+  /// Send only the command byte of a register, 0x00 to 0x07. The chip keeps it for
+  /// readSelectedRegister() until the next command byte (TI SCPS131J section
+  /// 8.5.2.2). Every other call that uses I2C sends its own, also probe().
+  /// While an input register is selected, the interrupt erratum applies: a read of
+  /// another device can clear INT. End with applyInterruptErrataWorkaround().
+  Status selectRegister(uint8_t reg);
+  /// Read len bytes without a command byte, 1 to 2 * MAX_SEQUENCE_PAIRS. This
+  /// saves two bytes per read if the application looks at one port all the time.
+  /// The driver does not know which register the chip uses: after another call, a
+  /// restart of the chip or a transfer of another bus user it is not the selected
+  /// one. Further bytes alternate between the two registers of the pair. The next
+  /// read starts at the register that was read last (section 8.5.2.4.2), so select
+  /// again if the order matters. The values are not compared with known settings
+  /// and do not appear in lastObservedState(). buf changes only after success.
+  /// Returns Err::UNSUPPORTED without I2C if Config::i2cRead is not set.
+  Status readSelectedRegister(uint8_t* buf, size_t len);
 
   /// Perform only the nonzero pointer-park command for advanced diagnostics.
   Status applyInterruptErrataWorkaround();

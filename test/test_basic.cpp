@@ -3401,6 +3401,188 @@ void test_not_attempted_with_accepted_data_bytes_is_uncertain() {
   TEST_ASSERT_EQUAL_HEX8(PAIR_OUTPUTS, device.uncertainPairs());
 }
 
+// Bytes of a long transfer, kept in full.
+struct LongBus {
+  uint8_t tx[80] = {};
+  size_t txLen = 0;
+  size_t rxLen = 0;
+  uint32_t transfers = 0;
+  TransportCode code = TransportCode::OK;
+  uint8_t pointer = 0;
+  uint8_t selected[8] = {0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87};
+};
+
+TransportResult longWrite(uint8_t, const uint8_t* data, size_t len, uint32_t, void* user) {
+  LongBus& bus = *static_cast<LongBus*>(user);
+  ++bus.transfers;
+  if (len == 1U) {  // Command byte only. Keep the long transfer before it.
+    bus.pointer = data[0];
+    return TransportResult::Ok(1U, 0U);
+  }
+  copyBytes(bus.tx, sizeof(bus.tx), data, len);
+  bus.txLen = len;
+  return bus.code == TransportCode::OK
+             ? TransportResult::Ok(len, 0U)
+             : TransportResult::Error(bus.code, -81, WriteEffect::MAY_HAVE_COMMITTED, 5U);
+}
+
+// Each input byte counts up, so every sample is different.
+TransportResult longWriteRead(uint8_t, const uint8_t* tx, size_t txLen, uint8_t* rx,
+                              size_t rxLen, uint32_t, void* user) {
+  LongBus& bus = *static_cast<LongBus*>(user);
+  ++bus.transfers;
+  bus.pointer = tx[0];
+  bus.rxLen = rxLen;
+  for (size_t i = 0U; i < rxLen; ++i) rx[i] = static_cast<uint8_t>(i + 1U);
+  return bus.code == TransportCode::OK
+             ? TransportResult::Ok(txLen, rxLen)
+             : TransportResult::Error(bus.code, -82, WriteEffect::COMMITTED, 1U, 3U);
+}
+
+// TI SCPS131J, 8.5.2.4.2: the next read starts at the register read last.
+TransportResult selectedRead(uint8_t address, uint8_t* rx, size_t rxLen, uint32_t,
+                             void* user) {
+  LongBus& bus = *static_cast<LongBus*>(user);
+  ++bus.transfers;
+  TEST_ASSERT_EQUAL_HEX8(0x27U, address);
+  for (size_t i = 0U; i < rxLen; ++i) {
+    if (i != 0U) bus.pointer ^= 1U;
+    rx[i] = bus.selected[bus.pointer];
+  }
+  return bus.code == TransportCode::OK
+             ? TransportResult::Ok(0U, rxLen)
+             : TransportResult::Error(bus.code, -83, WriteEffect::NOT_APPLICABLE, 0U, 1U);
+}
+
+Config longConfig(LongBus& bus) {
+  Config config;
+  config.i2cWrite = longWrite;
+  config.i2cWriteRead = longWriteRead;
+  config.i2cRead = selectedRead;
+  config.i2cUser = &bus;
+  config.i2cAddress = 0x27U;
+  return config;
+}
+
+void test_output_sequence_is_one_transfer_and_keeps_the_last_pair() {
+  LongBus bus;
+  PCA9555::PCA9555 device;
+  PortData values[MAX_SEQUENCE_PAIRS + 1U];
+  for (size_t i = 0U; i <= MAX_SEQUENCE_PAIRS; ++i) {
+    values[i] = PortData{static_cast<uint8_t>(i), static_cast<uint8_t>(0xF0U ^ i)};
+  }
+  TEST_ASSERT_TRUE(device.writeOutputSequence(values, 1U).is(Err::NOT_INITIALIZED));
+  TEST_ASSERT_TRUE(device.bind(longConfig(bus)).ok());
+  TEST_ASSERT_TRUE(device.writeOutputSequence(nullptr, 1U).is(Err::INVALID_PARAM));
+  TEST_ASSERT_TRUE(device.writeOutputSequence(values, 0U).is(Err::INVALID_PARAM));
+  TEST_ASSERT_TRUE(device.writeOutputSequence(values, 33U).is(Err::INVALID_PARAM));
+  TEST_ASSERT_TRUE(device.startVerifyImage(1U, image(), 0U, 10U).inProgress());
+  TEST_ASSERT_TRUE(device.writeOutputSequence(values, 1U).is(Err::BUSY));
+  TEST_ASSERT_TRUE(device.cancelOperation(1U).ok());
+  TEST_ASSERT_EQUAL_UINT32(0U, bus.transfers);
+
+  static constexpr size_t COUNTS[] = {1U, 3U, 32U};
+  for (size_t count : COUNTS) {
+    bus.transfers = 0U;
+    TEST_ASSERT_TRUE(device.writeOutputSequence(values, count).ok());
+    TEST_ASSERT_EQUAL_UINT32(1U, bus.transfers);
+    TEST_ASSERT_EQUAL_UINT(1U + 2U * count, bus.txLen);
+    TEST_ASSERT_EQUAL_HEX8(0x02U, bus.tx[0]);
+    for (size_t i = 0U; i < count; ++i) {
+      TEST_ASSERT_EQUAL_HEX8(values[i].port0, bus.tx[1U + 2U * i]);
+      TEST_ASSERT_EQUAL_HEX8(values[i].port1, bus.tx[2U + 2U * i]);
+    }
+    TEST_ASSERT_EQUAL_HEX8(PAIR_OUTPUTS, device.shadowValidPairs());
+    // The next cached update starts from the last pair.
+    TEST_ASSERT_TRUE(device.setOutputBits(0x8000U).ok());
+    TEST_ASSERT_EQUAL_HEX8(values[count - 1U].port0, bus.tx[1]);
+    TEST_ASSERT_EQUAL_HEX8(values[count - 1U].port1 | 0x80U, bus.tx[2]);
+  }
+
+  bus.code = TransportCode::TIMEOUT;
+  TEST_ASSERT_TRUE(device.writeOutputSequence(values, 3U).is(Err::I2C_TIMEOUT));
+  TEST_ASSERT_EQUAL_HEX8(PAIR_OUTPUTS, device.uncertainPairs());
+  TEST_ASSERT_TRUE(device.writePin(Pin::P00, true).is(Err::STATE_UNCERTAIN));
+}
+
+void test_input_sequence_is_one_read_and_one_pointer_park() {
+  LongBus bus;
+  PCA9555::PCA9555 device;
+  PortData samples[MAX_SEQUENCE_PAIRS] = {};
+  TEST_ASSERT_TRUE(device.readInputSequenceBlocking(samples, 1U).is(Err::NOT_INITIALIZED));
+  TEST_ASSERT_TRUE(device.bind(longConfig(bus)).ok());
+  TEST_ASSERT_TRUE(device.readInputSequenceBlocking(nullptr, 1U).is(Err::INVALID_PARAM));
+  TEST_ASSERT_TRUE(device.readInputSequenceBlocking(samples, 0U).is(Err::INVALID_PARAM));
+  TEST_ASSERT_TRUE(device.readInputSequenceBlocking(samples, 33U).is(Err::INVALID_PARAM));
+  TEST_ASSERT_TRUE(device.startVerifyImage(1U, image(), 0U, 10U).inProgress());
+  TEST_ASSERT_TRUE(device.readInputSequenceBlocking(samples, 1U).is(Err::BUSY));
+  TEST_ASSERT_TRUE(device.cancelOperation(1U).ok());
+  TEST_ASSERT_EQUAL_UINT32(0U, bus.transfers);
+
+  TEST_ASSERT_TRUE(device.readInputSequenceBlocking(samples, 32U).ok());
+  TEST_ASSERT_EQUAL_UINT32(2U, bus.transfers);
+  TEST_ASSERT_EQUAL_UINT(64U, bus.rxLen);
+  TEST_ASSERT_EQUAL_HEX8(0x02U, bus.pointer);
+  for (size_t i = 0U; i < 32U; ++i) {
+    TEST_ASSERT_EQUAL_HEX8(2U * i + 1U, samples[i].port0);
+    TEST_ASSERT_EQUAL_HEX8(2U * i + 2U, samples[i].port1);
+  }
+  TEST_ASSERT_TRUE(device.lastObservedState().valid(PAIR_INPUTS));
+  TEST_ASSERT_EQUAL_HEX16(0x403FU, device.lastObservedState().inputs);
+
+  bus.code = TransportCode::BUS_ERROR;
+  bus.transfers = 0U;
+  samples[0] = PortData{0xA5U, 0x5AU};
+  const Status failed = device.readInputSequenceBlocking(samples, 4U);
+  TEST_ASSERT_TRUE(failed.is(Err::I2C_BUS));
+  TEST_ASSERT_EQUAL_INT32(-82, failed.detail);
+  TEST_ASSERT_EQUAL_HEX16(0x5AA5U, samples[0].combined());
+  TEST_ASSERT_EQUAL_UINT32(2U, bus.transfers);
+  TEST_ASSERT_EQUAL_HEX8(0x02U, bus.pointer);
+  TEST_ASSERT_FALSE(device.lastObservedState().valid(PAIR_INPUTS));
+}
+
+void test_selected_register_is_read_without_a_command_byte() {
+  LongBus bus;
+  PCA9555::PCA9555 device;
+  uint8_t data[65] = {0xEEU, 0xEEU};
+  TEST_ASSERT_TRUE(device.selectRegister(0x00U).is(Err::NOT_INITIALIZED));
+  TEST_ASSERT_TRUE(device.readSelectedRegister(data, 1U).is(Err::NOT_INITIALIZED));
+  Config config = longConfig(bus);
+  config.i2cRead = nullptr;
+  TEST_ASSERT_TRUE(device.bind(config).ok());
+  TEST_ASSERT_TRUE(device.readSelectedRegister(data, 1U).is(Err::UNSUPPORTED));
+  TEST_ASSERT_TRUE(device.bind(longConfig(bus)).ok());
+  TEST_ASSERT_TRUE(device.selectRegister(0x08U).is(Err::INVALID_PARAM));
+  TEST_ASSERT_TRUE(device.readSelectedRegister(nullptr, 1U).is(Err::INVALID_PARAM));
+  TEST_ASSERT_TRUE(device.readSelectedRegister(data, 0U).is(Err::INVALID_PARAM));
+  TEST_ASSERT_TRUE(device.readSelectedRegister(data, 65U).is(Err::INVALID_PARAM));
+  TEST_ASSERT_TRUE(device.startVerifyImage(1U, image(), 0U, 10U).inProgress());
+  TEST_ASSERT_TRUE(device.selectRegister(0x00U).is(Err::BUSY));
+  TEST_ASSERT_TRUE(device.readSelectedRegister(data, 1U).is(Err::BUSY));
+  TEST_ASSERT_TRUE(device.cancelOperation(1U).ok());
+  TEST_ASSERT_EQUAL_UINT32(0U, bus.transfers);
+
+  for (uint8_t reg = 0U; reg < 8U; ++reg) {
+    TEST_ASSERT_TRUE(device.selectRegister(reg).ok());
+    TEST_ASSERT_TRUE(device.readSelectedRegister(data, 1U).ok());
+    TEST_ASSERT_EQUAL_HEX8(bus.selected[reg], data[0]);
+    TEST_ASSERT_TRUE(device.readSelectedRegister(data, 1U).ok());
+    TEST_ASSERT_EQUAL_HEX8(bus.selected[reg], data[0]);
+  }
+  TEST_ASSERT_EQUAL_HEX8(0xEEU, data[1]);
+  TEST_ASSERT_EQUAL_UINT32(24U, bus.transfers);
+  TEST_ASSERT_EQUAL_UINT32(24U, device.totalSuccess());
+  TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.lastObservedState().validPairs);
+  TEST_ASSERT_EQUAL_HEX8(PAIR_NONE, device.shadowValidPairs());
+
+  bus.code = TransportCode::NACK_ADDRESS;
+  data[0] = 0x3CU;
+  TEST_ASSERT_TRUE(device.readSelectedRegister(data, 2U).is(Err::I2C_NACK_ADDR));
+  TEST_ASSERT_EQUAL_HEX8(0x3CU, data[0]);
+  TEST_ASSERT_EQUAL_UINT32(1U, device.totalFailures());
+}
+
 // Literal values read from TI SCPS131J. tools/check_driver_tables.py finds each
 // constant that has no row here.
 void test_command_table_matches_the_data_sheet() {
@@ -3535,6 +3717,9 @@ int main() {
   RUN_TEST(test_bool_overloads_and_port_setters_keep_their_sense);
   RUN_TEST(test_configuration_preloads_all_latches_and_stops_after_a_failed_preload);
   RUN_TEST(test_not_attempted_with_accepted_data_bytes_is_uncertain);
+  RUN_TEST(test_output_sequence_is_one_transfer_and_keeps_the_last_pair);
+  RUN_TEST(test_input_sequence_is_one_read_and_one_pointer_park);
+  RUN_TEST(test_selected_register_is_read_without_a_command_byte);
   RUN_TEST(test_command_table_matches_the_data_sheet);
   RUN_TEST(test_cli_port_direction_aliases_require_confirmation);
   RUN_TEST(test_cli_stress_admission);

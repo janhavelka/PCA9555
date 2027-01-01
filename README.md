@@ -343,6 +343,8 @@ update enables the other outputs again, with their known latches.
   was applied or verified. Nothing is restored by itself.
 - To look for a restart, call `readObservedState()` or run `startVerifyImage()`.
   One setting that differs from its last known value ends the trust in all pairs.
+- A restart between the two writes of one direction update stays unseen: the pins
+  then drive the high power-on latches until the latches are written again.
 - Settings equal to the power-on values prove nothing. `startVerifyImage()` with a
   default `RegisterImage` checks whether all writable registers hold these values.
 
@@ -404,11 +406,14 @@ compares both tables with the code.
 | §8.5.1 | General call | No call: the chip does not answer it. |
 | §8.5.2.1 | Eight addresses | `bind()`, `begin()`, `isValidAddress()` |
 | §8.5.2.2 | Command byte for eight registers | `readRegister()`, `writeRegister()` |
+| §8.5.2.2 | Read without a command byte, with the optional `i2cRead` callback | `selectRegister()`, `readSelectedRegister()` |
 | §8.5.2.3 | Input port registers | `readInputs()`, `readInput()`, `readPin()`, `startReadInputs()` |
 | §8.5.2.3 | Output port registers | `writeOutputs()`, `writeOutput()`, `writePin()`, `setOutputBits()`, `clearOutputBits()`, `toggleOutputBits()`, `togglePin()`, `preloadOutputs()`, `readOutputs()`, `readOutput()`, `readOutputPin()` |
 | §8.5.2.3 | Polarity inversion registers | `setPolarity()`, `setPortPolarity()`, `setPinPolarity()`, `setInvertBits()`, `clearInvertBits()`, `getPolarity()`, `getPortPolarity()`, `getPinPolarity()` |
 | §8.5.2.3 | Configuration registers | `setConfiguration()`, `setPortConfiguration()`, `getConfiguration()`, `getPortConfiguration()`, `getPinDirection()` |
 | §8.5.2.4 | Register pairs, also from the odd register | `readRegisters()`, `writeRegisters()` |
+| §8.5.2.4.1 | Many data bytes in one write, for output patterns | `writeOutputSequence()` |
+| §8.5.2.4.2 | Many data bytes in one read, for input samples | `readInputSequenceBlocking()` |
 
 ## Migration from 2.x
 

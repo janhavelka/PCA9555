@@ -35,6 +35,7 @@ class Pca9555Model final : public testkit::I2cBus {
   bool chipHears = false;               // but the chip has taken them
   bool isDead = false;                  // no pull-ups: every transfer ends with a timeout
   uint32_t flipAt = UINT32_MAX;         // in this transfer bit 0 of the last written byte is wrong, and nobody says so
+  bool flipPort0 = false;               // of the byte before it, if two are written
   testkit::I2cLines lines = testkit::I2cLines::Free;
   std::function<void(uint32_t)> beforeTransfer;
 
@@ -49,7 +50,7 @@ class Pca9555Model final : public testkit::I2cBus {
     if (txSize) pointer = tx[0];
     if (pointer > 7) return result(testkit::I2cCause::Error);
     for (size_t i = 1; i < txSize; ++i, pointer ^= 1) {  // the two registers of a pair take turns (8.5.2.4)
-      if (pointer > 1) reg[pointer] = static_cast<uint8_t>(tx[i] ^ (number == flipAt && i + 1 == txSize));
+      if (pointer > 1) reg[pointer] = static_cast<uint8_t>(tx[i] ^ (number == flipAt && i + 1 + (flipPort0 && txSize > 2) == txSize));
       if (onChange) onChange();
     }
     for (size_t i = 0; i < rxSize; ++i) {

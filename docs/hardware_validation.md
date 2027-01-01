@@ -26,13 +26,16 @@ park leaves health unchanged. Compare counts only under matching rules.
 
 ## What To Wire
 
-One PCA9555 at SDA GPIO 8 and SCL GPIO 9 with pull-ups, supply and ground. Leave all
-16 pins and INT open. Nobody has to do anything during the run.
+One PCA9555 at SDA GPIO 8 and SCL GPIO 9 with pull-ups, supply and ground. INT needs a
+pull-up to VCC too (TI SCPS131J table 5-1), but nobody has to listen to it. Leave all 16
+pins open. Nobody has to do anything during the run.
 
 A case drives pins only with `--allow-load`, and then it drives all 16 pins low and
 high. **Never run it with something at the pins that must not switch, or that drives a
 pin itself.** Without `--allow-load` all pins that are inputs stay inputs, also if
-something is connected to them.
+something is connected to them, with one exception: the commands in `off` of the bench
+file always run, for example after an error. `safe` can make pins drive if the firmware
+has its own safe state. So name only `release` there if no pin may drive.
 
 The start of the console frees the bus and only reads. If other devices are on the
 bus, check that nobody else uses it during the run.
@@ -93,15 +96,16 @@ back. Store the result of the newest full run for each target and framework as
 `docs/hil/<run_id>.json` and add a line to the evidence above. A PASS does not close
 the gates below that need an instrument.
 
-The runner opens the port once. If opening it or anything else restarts the ESP32,
-the run ends with FAIL, because each start has its own number.
+The runner opens the port once. Each start of the ESP32 has its own number. If it
+restarts after the first answer to `version`, the run ends with FAIL. The runner cannot
+see a restart before this answer, for example one that the opening of the port causes.
 
 ### Long runs
 
 The last two cases repeat cycles. `inputs_long` writes only the polarity,
 `outputs_long` also drives all pins. Each cycle writes settings that differ from those
-after power on and compares all of them afterwards, so it finds a restart of the chip
-alone. `--soak-cycles <N>` or `--soak-seconds <S>` makes them longer, each up to 7 days.
+after power on and compares all of them before its first write and at its end, so it
+finds a restart of the chip alone, also between two cycles. `--soak-cycles <N>` or `--soak-seconds <S>` makes them longer, each up to 7 days.
 The number of cycles is fixed before the start from the slowest allowed cycle, 2 s and
 4 s, so a fast board ends earlier. The first bad answer ends the soak.
 

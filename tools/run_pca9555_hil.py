@@ -34,24 +34,30 @@ def quiet(*steps):
 
 LOOK = ask("config", more=dict(save="at"))      # the settings that the judges of the next steps compare with
 SET_OTHER = put("apply 0x35c6 0x0ff0 0x00ff confirm", **OTHER)
-# for cases after which the driver does not know the chip until init or apply
+# for cases after which the driver does not know the chip until init or apply, also because the chip has started again
 DRIVER = dict(state=["status"], own=["known"], free=["state", "uncertain"])
 READY = ask("status", state="READY", known="all", uncertain="none")
 
 
-# ---------------------------------------------------------------- judges: None if good, else what is wrong
-def values(answer):
-    """(value, its first pin, number of pins) for each pin, port or chip that an answer shows"""
-    for name, text in answer.items():
-        match name.split(".")[0]:
-            case "inputs" | "outputs" | "polarity" | "directions":
-                yield int(text, 16), 0, 16
-            case "min_inputs" | "max_inputs":
-                yield int(text), 0, 16
-            case "value":
-                yield int(text, 16), 8 * int(answer["port"]), 8
-            case "level" | "latch" | "direction" | "inverted":
-                yield int(text in ("high", "in", "yes")), PINS.index(answer["pin"]), 1
+# ---------------------------------------------------------------- judges: None if good, else what is wrong. A KeyError or ValueError is wrong too
+WORDS = dict(level=dict(low=0, high=1), latch=dict(low=0, high=1), direction=dict(out=0, **{"in": 1}), inverted=dict(no=0, yes=1))      # of one pin
+OF_PIN = dict(inputs="level", outputs="latch", directions="direction", polarity="inverted")
+
+
+def values(answer, keys):
+    """(value, its first pin, number of pins) for each pin, port or chip. Each row of the answer must have each of these keys."""
+    for key in keys:
+        found = [text for name, text in answer.items() if name.split(".")[0] == key]
+        if len(found) != int(answer["rows"]):
+            raise ValueError(f"{key} stands in {len(found)} of {answer['rows']} rows")
+        for text in found:
+            if key in WORDS:
+                yield WORDS[key][text], PINS.index(answer["pin"]), 1
+                continue
+            first, count = (8 * int(answer["port"]), 8) if key == "value" else (0, 16)
+            if not 0 <= int(text, 0) < 1 << count:
+                raise ValueError(f"{key}={text} is no value of {count} pins")
+            yield int(text, 0), first, count
 
 
 def judges(open_low, open_high):
@@ -63,11 +69,12 @@ def judges(open_low, open_high):
             return at[pair], ALL
         return (at["outputs"] & ~at["directions"] | open_high & at["directions"]) ^ at["polarity"], ~at["directions"] | ~(open_low ^ open_high)
 
-    def shows(pair):
-        """Each pin in the answer is as the settings say. An output has the level of its latch, polarity inverts what is read."""
+    def shows(pair, *keys):
+        """Each pin in the answer is as the settings say. An output has the level of its latch, polarity inverts what is read.
+        keys: what this command shows, if it is not the name of the pair."""
         def judge(answer, saved):
             want, known = expected(saved, pair)
-            found = list(values(answer))
+            found = list(values(answer, keys or [pair]))
             wrong = [f"{PINS[pin]} on: {value:#x}, {want >> pin & (1 << count) - 1:#x} wanted" for value, pin, count in found
                      if (value ^ want >> pin) & known >> pin & (1 << count) - 1]
             return ", ".join(wrong) or (None if found else "no value")
@@ -110,15 +117,19 @@ def plan(bench):
 
     def readings(command, pair):
         """All rows that read this pair of registers, for the chip, each port and each pin."""
-        places = {"": {}, **{f" port {port}": dict(port=str(port)) for port in range(2)}, **{f" pin {pin}": dict(pin=name) for pin, name in enumerate(PINS)}}
-        return [LOOK, *(ask(command + place, more=dict(judge=shows(pair)), **fields) for place, fields in places.items())]
+        return [LOOK, ask(command, more=dict(judge=shows(pair))),
+                *(ask(f"{command} port {port}", port=str(port), more=dict(judge=shows(pair, "value"))) for port in range(2)),
+                *(ask(f"{command} pin {pin}", pin=name, more=dict(judge=shows(pair, OF_PIN[pair]))) for pin, name in enumerate(PINS))]
 
     def drive(command, **after):
         """A command that changes settings, then the level of each pin."""
         return [put(command, **after), *LEVELS]
 
+    PARKED = [ask("read"), ask("reg next 1", more=dict(judge=registers(2)))]        # the pointer is not at the inputs, where a read of another chip clears INT
+    EACH_SAMPLE = shows("inputs", "min_inputs", "max_inputs")
+
     def stress(count, **more):
-        return dict(command=f"stress {count}", job=True, limit_ms=count * 250 + 20000, expect=dict(fields=dict(ok=str(count), failed="0")), judge=shows("inputs"), **more)
+        return dict(command=f"stress {count}", job=True, limit_ms=count * 250 + 20000, expect=dict(fields=dict(ok=str(count), failed="0")), judge=EACH_SAMPLE, **more)
 
     def by_hand(command, *polls, code="OK", effect="none", end=None, beside=(), more=None, **fields):
         """An operation that only "op poll" moves on. polls: (transfers, effect). beside: steps after the first poll.
@@ -232,25 +243,27 @@ def plan(bench):
             dict(id="settings", kind="check", steps=[
                 *readings("out", "outputs"), *readings("dir", "directions"), *readings("pol", "polarity"),
                 LOOK, ask("last", differ="none", more=dict(same="at", free=["chip", "inputs", "differ", "read_ms"])),
-                dict(command="por", judge=lambda answer, saved: None if (answer["all_inputs"] == "yes") == (saved["at"]["directions"] == "0xffff") else "wrong")]),
+                dict(command="por", judge=lambda answer, saved: None if answer["all_inputs"] == ("yes" if saved["at"]["directions"] == "0xffff" else "no") else "wrong")]),
             dict(id="inputs", kind="check", steps=[
                 *readings("read", "inputs"), ask("read fast 32", rows="32", more=dict(judge=shows("inputs"))), ask("pins", more=dict(judge=table)),
                 ask("read pin 010", pin="P12"), ask("int clear"), ask("park"), stress(100)]),        # a number with 0 in front is decimal
             dict(id="registers", kind="check", steps=[
                 LOOK, *(ask(f"reg {n}", more=dict(judge=registers(n))) for n in range(8)), *(ask(f"reg {n} 2", more=dict(judge=registers(n, 2))) for n in range(8)),
-                ask("reg select 7"), ask("reg next 64", more=dict(judge=registers(7, 64))), ask("reg select 2"), ask("reg next 1", more=dict(judge=registers(2)))]),
+                ask("reg select 7"), ask("reg next 64", more=dict(judge=registers(7, 64))), ask("reg select 2"), ask("reg next 1", more=dict(judge=registers(2))), *PARKED]),
             # ------------------------------------------------ changes no pin
+            dict(id="known", kind="check", steps=[ask("init"), READY]),         # if somebody has typed invalidate or wreg, the cases after it could not put that back
             dict(id="polarity", kind="write", field="polarity", test_values=["0x35c6", "0xca39"], during=[
                 *LEVELS, ask("pins", more=dict(judge=table)), *readings("pol", "polarity"), *readings("read", "inputs"),
                 *drive("pol 0x00ff", polarity="0x00ff"), *drive("pol port 1 0x81", polarity="0x81ff"), *drive("pol port 0 0x7e", polarity="0x817e"),
                 *drive("pol pin 9 on", polarity="0x837e"), *drive("pol pin 6 off", polarity="0x833e"), *drive("pol set 0x3001", polarity="0xb33f"),
-                *drive("pol clear 0x8038", polarity="0x3307"), *drive("pol 0xffff", polarity="0xffff"), *drive("pol 0", polarity="0x0000")]),
+                *drive("pol clear 0x8038", polarity="0x3307"), *drive("pol 0xffff", polarity="0xffff"), *PARKED, *drive("pol 0", polarity="0x0000"), *PARKED]),     # one of them differs from the latches
             dict(id="driver", kind="check", **DRIVER, steps=[
                 ask("invalidate", more=dict(after=dict(known="none"))), *refused("SHADOW_INVALID", "pol set 1"),
                 put("pol 0x5a3c", polarity="0x5a3c", known="polarity"), ask("init", more=dict(after=dict(known="all"))), READY,
                 ask("unbind", more=dict(after=dict(known="none"))), ask("status", state="UNINIT"), *refused("NOT_INITIALIZED", "read", "pol 0"), ask("config", chip=address),
                 ask("init", more=dict(after=dict(known="all"))), READY]),
             *([dict(id="absent", kind="check", state=["addr"], own=["addr", "used"], steps=[
+                ask(f"probe {empty}", "I2C_NACK_ADDR"),                          # else init would start the driver for a chip of somebody else
                 ask(f"addr {empty}", addr=empty, used=address), ask("init", "I2C_ERROR"), ask("status", state="UNINIT"), ask("addr", addr=empty, used="none"),
                 *refused("NOT_INITIALIZED", "read"), ask(f"addr {address}"), ask("init"), READY])] if empty else []),
             dict(id="by_hand", kind="check", **DRIVER, steps=[
@@ -261,7 +274,7 @@ def plan(bench):
                 *by_hand("op verify {outputs} {polarity} {directions}", (1, "none"), code="CANCELLED", outcome="CANCELLED", end=ask("cancel", stopped="op verify")),
                 *refused("NO_JOB", "op poll 1", "op timeout"), ask("op", active="no", result_waits="no"), READY, dict(wait_ms=0, after={})]),
             dict(id="cancel", kind="check", steps=[
-                LOOK, dict(command="stress 100000", job=True, limit_ms=25020000, cancel_ms=1000, expect=dict(code="CANCELLED", fields=dict(failed="0")), judge=shows("inputs")),
+                LOOK, dict(command="stress 100000", job=True, limit_ms=25020000, cancel_ms=1000, expect=dict(code="CANCELLED", fields=dict(failed="0")), judge=EACH_SAMPLE),
                 ask("result", name="stress"), ask("status", job="none")]),
             # ------------------------------------------------ pins drive
             dict(id="latches", kind="check", steps=[
@@ -306,8 +319,8 @@ def plan(bench):
                 put("alllow confirm", outputs="0x0000", directions="0x0000"), ask("unbind"), ask("release", effect="changed", addr=address),      # and without a driver
                 ask("init"), dict(wait_ms=0, after=dict(directions="0xffff")),
                 put("drive 0x0ff0 0x0a50 confirm", outputs="0x0a50", directions="0xf00f"), put("safe", **OFF["safe"]), READY]),
-            dict(id="walk", kind="test", command="walk 20 confirm", limit_ms=15000),
-            dict(id="sweep", kind="test", command="sweep 20 confirm", limit_ms=15000),
+            dict(id="walk", kind="test", command="walk 20 confirm", limit_ms=20000),
+            dict(id="sweep", kind="test", command="sweep 20 confirm", limit_ms=20000),
             dict(id="selftest", kind="test", command="selftest confirm", limit_ms=30000, expect=dict(fields=dict(rows="5"))),
             dict(id="cancel_walk", kind="check", steps=[
                 SET_OTHER, dict(command="walk 1000 confirm", job=True, limit_ms=30000, cancel_ms=1500, expect=dict(code="CANCELLED", effect="changed", fields=dict(restored="yes")), after={})]),
@@ -327,11 +340,11 @@ def plan(bench):
                 *refused("INVALID_PARAM", "out fast 00ff00 confirm")), dict(wait_ms=0, after={})]),
             dict(id="refused_bus", kind="check", steps=[*quiet(*refused("CONFIRM_MISSING", "busrecover")), dict(wait_ms=0, after={})]),
             # ------------------------------------------------ for a long time
-            dict(id="inputs_long", kind="soak", cycles=10, cycle_ms=2000, fresh="the driver counts each good transfer, and stress compares all settings in each sample", cycle=[
+            dict(id="inputs_long", kind="soak", **DRIVER, cycles=10, cycle_ms=2000, fresh="the driver counts each good transfer, and stress compares all settings in each sample", cycle=[
                 ask("health", more=dict(save="health")), put("pol 0x5a3c", polarity="0x5a3c"), *LEVELS, stress(250, after={}), put("pol 0xa5c3", polarity="0xa5c3"), *LEVELS,
                 ask("health", total_failed=[0, 0], more=dict(minus="health", after={}))]),      # all settings again, so a restart in the last steps is found too
-            dict(id="outputs_long", kind="soak", cycles=10, cycle_ms=4000, fresh="each level is another one than before", cycle=[
-                ask("health", more=dict(save="health")), SET_OTHER, *LEVELS,
+            dict(id="outputs_long", kind="soak", **DRIVER, cycles=10, cycle_ms=4000, fresh="each level is another one than before", cycle=[
+                dict(wait_ms=0, after={}), ask("health", more=dict(save="health")), SET_OTHER, *LEVELS,      # apply writes all, so first all settings are compared
                 *(step for pattern in ("0x5555", "0xaaaa") for step in drive(f"drive 0xffff {pattern} confirm", outputs=pattern, directions="0x0000")),
                 put("out port 1 0x0f confirm", outputs="0x0faa"), put("dir pin 3 in confirm", directions="0x0008"), put("out toggle 0xffff confirm", outputs="0xf055"), *LEVELS,
                 stress(250, after={}), *by_hand("op apply 0xca39 0xf00f 0xff00 confirm", (3, "changed"), (5, "none"), effect="changed"),

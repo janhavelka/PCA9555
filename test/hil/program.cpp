@@ -15,7 +15,7 @@ int main(int argc, char** argv) {
     while (std::chrono::steady_clock::now() < end) {
     }
   };
-  Pca9555Console console({port, chip, "0123456789abcdef0123456789abcdef01234567", "clean", chip.address});
+  Pca9555Console console({port, chip, PCA9555::GIT_COMMIT, PCA9555::GIT_STATUS, chip.address});
 
   // One line with all that a run can change, at the start and after each change: latches, polarity, directions, then what console and driver know
   std::FILE* const file = argc > 1 ? std::fopen(argv[1], "w") : nullptr;

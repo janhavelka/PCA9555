@@ -83,7 +83,7 @@
   busrecover confirm               - [bus] Free a stuck bus
 [operations]
   op                               - [cached] State of the operation that op poll moves on
-  op apply <outputs:0..65535> <polarity:0..65535> <directions:0..65535> confirm - [load] Write all
+  op apply <outputs:0..65535> <polarity:0..65535> <directions:0..65535> confirm - [load] Write all, not restart-proof
   op verify <outputs:0..65535> <polarity:0..65535> <directions:0..65535> - [read] Compare all
   op read                          - [clears] Read all pins
   op poll <transfers:0..255>       - [setting] Move it on by so many transfers
@@ -408,16 +408,16 @@
   levels
 [I] selftest: OK (0), detail=0, effect=changed, restored=yes
 > walk 100 confirm
-[I] walk: accepted, limit_ms=13200, cancel stops it
+[I] walk: accepted, limit_ms=14000, cancel stops it
 [I] walk: OK (0), detail=0, effect=changed, restored=yes
 > walk 1000 confirm
-[I] walk: accepted, limit_ms=27600, cancel stops it
+[I] walk: accepted, limit_ms=28400, cancel stops it
 >> release
 [E] walk: CANCELLED (-), detail=0, effect=changed, restored=yes, stopped by release
 > 
 [I] release: OK (0), detail=0, effect=changed, verified=yes
 > sweep 10 confirm
-[I] sweep: accepted, limit_ms=13520, cancel stops it
+[I] sweep: accepted, limit_ms=15120, cancel stops it
 [I] sweep: OK (0), detail=0, effect=changed, restored=yes
 > stress 250
 [I] stress: accepted, limit_ms=72500, cancel stops it
@@ -524,7 +524,7 @@
   failures in a row: 0
   total_failed: 0
   total_ok: 6
-  last good transfer at: 5992 ms
+  last good transfer at: 6048 ms
   last failed transfer at: 0 ms
   last_error: OK
   last_detail: 0

@@ -48,8 +48,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   chip has restarted alone, it says `VERIFY_MISMATCH` and writes nothing.
 - `walk`, `sweep` and `selftest` put the settings back in an order in which no pin
   drives a level that nobody wants. Before, the old latches were written while all
-  pins still were outputs. A restart of the chip in the middle is an error now.
+  pins still were outputs. A restart of the chip in the middle is an error now. If the
+  settings cannot be put back, all pins become inputs, `released=yes`.
   `walk` and `sweep` need the time as a number, `walk 200 confirm`.
+- `GIT_COMMIT` and `VERSION_FULL` have all 40 digits of the commit now, before 7.
+  `GIT_STATUS` is `unknown` if Git fails, before it was `clean`. Both are `unknown` if
+  the library is only a folder in another repository.
 - Words of the console that are gone, and what stands for them:
 
   | Old | New |

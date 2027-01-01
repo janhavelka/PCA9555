@@ -537,7 +537,7 @@ writes only latches and polarity (registers 2 to 5). For the directions use the
   busrecover confirm               - [bus] Free a stuck bus
 [operations]
   op                               - [cached] State of the operation that op poll moves on
-  op apply <outputs:0..65535> <polarity:0..65535> <directions:0..65535> confirm - [load] Write all
+  op apply <outputs:0..65535> <polarity:0..65535> <directions:0..65535> confirm - [load] Write all, not restart-proof
   op verify <outputs:0..65535> <polarity:0..65535> <directions:0..65535> - [read] Compare all
   op read                          - [clears] Read all pins
   op poll <transfers:0..255>       - [setting] Move it on by so many transfers

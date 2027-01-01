@@ -57,7 +57,8 @@ that runs. The list is also in the [README](../README.md#console-commands).
 - After `wreg` for one port, an unclear error or `invalidate` the driver does not
   trust its settings, and some commands say `SHADOW_INVALID` or `STATE_UNCERTAIN`.
   `init` reads them again.
-- Each read of the pins clears INT. INT has no register, so look at the line.
+- Each read of the pins clears INT. `effect` does not show it, because the chip does
+  not say if an interrupt was waiting. INT has no register, so look at the line.
 - `addr 0x21` only selects the address. `init` then starts the driver there.
 - `probe` sees that a device answers. The PCA9555 has no identity register.
 - `reg select 0` leaves the pointer at an input register, so a read of another device
@@ -86,7 +87,9 @@ write latches or make outputs need `confirm`:
   `common/BoardConfig.h`. Without your values it is the state after power on.
 - `walk`, `sweep` and `selftest` drive all 16 pins. They read the settings first and
   put them back, also after an error or a stop, and then say `restored=yes`. If the
-  chip has restarted in the meantime, they say `VERIFY_MISMATCH`.
+  chip has restarted in the meantime or has another pattern than written, they say
+  `VERIFY_MISMATCH`. `cleanup` is the first error while the settings are put back. With
+  `restored=no` this did not work, and `released=yes` says that all pins are inputs now.
   `selftest` also reads the level of each pin, so a load that holds a pin is an error.
 
 No command brings old outputs back by itself after a restart of the chip.
@@ -102,3 +105,8 @@ The `op` commands start an operation of the driver that moves on only with
 > op
 > op poll 2
 ```
+
+`op apply` is not restart-proof. The pause between two `op poll` is its purpose, and
+if the chip restarts in it, the latches are high again. The next `op poll` can then
+make the pins outputs that drive high. The end says `VERIFY_MISMATCH`. Use `apply`
+if something is connected to the pins.

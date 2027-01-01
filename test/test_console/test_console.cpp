@@ -50,12 +50,22 @@ struct Bench {
   void say(const Lines& lines) {
     for (const std::string& line : lines) checkHas(rig.say(line), ": OK (0)", line);
   }
+  /// What each pin does, P00 first: H and L drive, - is an input.
+  std::string driven() const {
+    std::string levels;
+    for (int port = 0; port < 2; ++port) {
+      for (int bit = 0; bit < 8; ++bit) levels += (chip.reg[6 + port] >> bit & 1) ? '-' : (chip.reg[2 + port] >> bit & 1) ? 'H' : 'L';
+    }
+    return levels;
+  }
 };
 
 /// Settings that differ from those after power on in each pair: P00 to P03 and P10 drive, with both levels.
 const Lines SETUP = {"pol 0x8421", "drive 0x010f 0x0105 confirm"};
 /// What the chip has after SETUP.
 const Pca9555Model::Settings AFTER_SETUP = {0xF5, 0xFF, 0x21, 0x84, 0xF0, 0xFE};
+
+const Lines TESTS = {"walk 1 confirm", "sweep 1 confirm", "selftest confirm"};
 
 bool isSwitching(const Row& row) { return row.cls == Class::Setting || row.cls == Class::Load; }
 bool isByHand(const std::string& line) { return starts(line, "op ") && line != "op poll 1" && line != "op timeout"; }
@@ -80,6 +90,18 @@ void atEveryTransfer(const Lines& before, const std::string& line, Test&& test) 
     test(b, b.chip.transfers + i, count - i - 1);
   }
 }
+/// The numbers of the transfers that write this register and its neighbour, counted from the first one of the line.
+std::vector<uint32_t> writesOf(uint8_t reg, const Lines& before, const std::string& line) {
+  Bench b;
+  b.say(before);
+  std::vector<uint32_t> found;
+  b.chip.onChange = [&, from = b.chip.transfers] {
+    const uint32_t number = b.chip.transfers - 1 - from;
+    if ((b.chip.pointer | 1) == (reg | 1) && (found.empty() || found.back() != number)) found.push_back(number);
+  };
+  run(b, line);
+  return found;
+}
 Lines linesThatSwitch() {
   Lines lines;
   for (const Row& row : table()) {
@@ -101,7 +123,7 @@ void test_the_console_takes_the_commands_of_the_documents() {
 }
 
 // ---------------------------------------------------------------- outputs
-/// D-068: the old console wrote saved latches while the pins still were outputs.
+/// The old console wrote saved latches while the pins still were outputs.
 /// At every moment a pin drives only a level that it had before or that the command wants.
 void test_no_pin_ever_drives_a_level_that_nobody_wants() {
   const Lines ways = {"apply 0x00ff 0 0x0ff0 confirm", "op apply 0x0ff0 0 0xf00f confirm", "drive 0x0ff0 0x0550 confirm", "dir 0xff00 confirm",
@@ -109,21 +131,51 @@ void test_no_pin_ever_drives_a_level_that_nobody_wants() {
   for (const std::string& line : ways) {
     Bench b(false, 0x20, 0x0F0F, 0x3333);
     b.say(SETUP);
-    const auto driven = [&] {
-      std::string levels;
-      for (int port = 0; port < 2; ++port) {
-        for (int bit = 0; bit < 8; ++bit) levels += (b.chip.reg[6 + port] >> bit & 1) ? '-' : (b.chip.reg[2 + port] >> bit & 1) ? 'H' : 'L';
-      }
-      return levels;
-    };
-    const std::string before = driven();
+    const std::string before = b.driven();
     Lines moments;
-    b.chip.onChange = [&] { moments.push_back(driven()); };
+    b.chip.onChange = [&] { moments.push_back(b.driven()); };
     checkHas(run(b, line), line == "unbind" ? "effect=none" : ": OK (0)", line);
-    const std::string after = driven();
+    const std::string after = b.driven();
     for (const std::string& moment : moments) {
       for (size_t pin = 0; pin < 16; ++pin) {
         check(moment[pin] == '-' || moment[pin] == before[pin] || moment[pin] == after[pin], line + "\n" + before + " before\n" + moment + " in between\n" + after + " after");
+      }
+    }
+  }
+}
+
+/// The chip answers the write that makes P00 or P10 an input, but it has taken a wrong bit. This pin drives low and its new latch is high.
+void test_the_latches_wait_until_the_pins_have_let_go() {
+  const Lines low = {"drive 0xffff 0xfefe confirm"};
+  const struct {
+    Lines before;
+    std::string line;
+  } cases[] = {{low, "safe"}, {low, "apply 0xffff 0 0xffff confirm"}, {low, "apply 0xffff 0 0x0101 confirm"}, {low, "op apply 0xffff 0 0x0101 confirm"},
+               {{}, "walk 1 confirm"}, {{}, "sweep 1 confirm"}, {{"out 0x0101 confirm"}, "walk 1 confirm"}, {low, "selftest confirm"}};
+  for (const auto& [before, line] : cases) {
+    const std::vector<uint32_t> writes = writesOf(6, before, line);
+    TEST_ASSERT_GREATER_OR_EQUAL_size_t(2, writes.size());
+    for (const bool isPort0 : {false, true}) {
+      Bench b;
+      b.say(before);
+      const auto settings = b.chip.settings();
+      const bool isSelftest = line == TESTS[2];
+      const uint32_t at = b.chip.transfers + writes[isSelftest ? 0 : writes.size() - 2];  // the last one belongs to the image
+      b.chip.flipAt = at;
+      b.chip.flipPort0 = isPort0;
+      std::string worst;
+      b.chip.onChange = [&] {
+        if (b.chip.transfers > at && b.driven()[isPort0 ? 0 : 8] == 'H') worst = b.driven();
+      };
+      const std::string text = run(b, line), what = line + " with a wrong bit for " + (isPort0 ? "P00" : "P10");
+      check(worst.empty(), what + " drives " + worst, text);
+      if (has(line, "apply") || line == "safe") {
+        check(has(text, "VERIFY_MISMATCH (") && !has(text, "verified=yes"), what, text);
+        checkHas(run(b, line), "verified=yes", line + " again");
+      } else if (isSelftest) {
+        check(has(text, "selftest: VERIFY_MISMATCH (") && has(text, "restored=yes") && b.chip.settings() == settings, what, text);
+      } else {
+        check(has(text, "restored=yes, cleanup=VERIFY_MISMATCH") && b.chip.settings() == settings, what, text);
       }
     }
   }
@@ -197,7 +249,7 @@ void test_one_lost_transfer_never_blocks_the_console() {
         b.chip.chipHears = chipHears;
         const std::string text = run(b, line), what = line + " with an error at transfer " + std::to_string(at);
         errors += has(text, "I2C_TIMEOUT (");
-        check(has(text, "I2C_TIMEOUT (") || has(text, "restored=yes"), what + " hides it", text);
+        check(has(text, "I2C_TIMEOUT (") || has(text, "restored=yes, cleanup=I2C_TIMEOUT"), what + " hides it", text);
         check(!b.console.chip.operationActive() && !b.console.chip.operationResultPending(), what + " leaves an operation", text);
         checkHas(b.say("release"), "release: OK (0), detail=0, effect=changed, verified=yes", what);
         checkHas(b.say("init"), "init: OK (0)", what);
@@ -220,8 +272,6 @@ void test_a_wrong_bit_in_a_write_is_found() {
     });
   }
 }
-const Lines TESTS = {"walk 1 confirm", "sweep 1 confirm", "selftest confirm"};
-
 void test_the_tests_put_everything_back() {
   for (const std::string& line : TESTS) {
     enum { LOST, HEARD, STOP, RESTART, FLIP, EVENTS };
@@ -241,6 +291,88 @@ void test_the_tests_put_everything_back() {
         if (event == STOP) checkHas(text, "cancel: OK (0)", what);
       });
     }
+  }
+}
+/// A stop while a test reads the settings at its start: no pin may drive at any time, and nothing is written but what "release" writes.
+void test_a_stop_before_a_test_keeps_all_pins_as_they_are() {
+  const uint32_t reads = writesOf(2, {}, TESTS[0]).front();
+  TEST_ASSERT_GREATER_OR_EQUAL_UINT32(3, reads);
+  for (const std::string& line : TESTS) {
+    for (const std::string stop : {"cancel", "release"}) {
+      for (uint32_t i = 0; i < reads; ++i) {
+        Bench b;
+        uint32_t writes = 0;
+        std::string worst;
+        b.chip.beforeTransfer = [&, at = b.chip.transfers + i](uint32_t number) {
+          if (number == at) b.rig.type(stop + "\n");
+        };
+        b.chip.onChange = [&] {
+          ++writes;
+          if (b.driven() != std::string(16, '-')) worst = b.driven();
+        };
+        const std::string text = b.say(line), what = stop + " at transfer " + std::to_string(i) + " of " + line;
+        check(worst.empty(), what + " drives " + worst, text);
+        check(writes == (stop == "release" ? 2 : 0), what + " writes", text);
+        checkHas(text, ": CANCELLED (", what);
+        checkHas(text, stop + ": OK (0)", what);
+      }
+    }
+  }
+}
+/// The chip answers the write of a pattern, but it has taken a wrong bit. The next pattern would hide it.
+void test_a_wrong_bit_in_a_pattern_ends_the_test() {
+  for (const auto& [line, patterns] : {std::pair{"walk 1 confirm", 16U}, std::pair{"sweep 1 confirm", 32U}}) {
+    const std::vector<uint32_t> writes = writesOf(2, SETUP, line);
+    TEST_ASSERT_GREATER_THAN_size_t(patterns, writes.size());
+    for (uint32_t i = 0; i < patterns; ++i) {
+      for (const bool isPort0 : {false, true}) {
+        Bench b;
+        b.say(SETUP);
+        const uint32_t at = b.chip.transfers + writes[i];
+        b.chip.flipAt = at;
+        b.chip.flipPort0 = isPort0;
+        uint32_t later = 0;
+        b.chip.onChange = [&] { later += b.chip.transfers > at + 1 && b.chip.pointer == 3; };
+        const std::string text = b.say(line), what = std::string(line) + " with a wrong bit in pattern " + std::to_string(i);
+        check(has(text, "VERIFY_MISMATCH (") && has(text, "restored=yes"), what, text);
+        check(later <= 2, what + " shows more patterns", text);  // both of the restore
+        check(b.chip.settings() == AFTER_SETUP, what + " leaves other settings", text);
+      }
+    }
+  }
+}
+/// The first error stays visible. If nothing helps, no pin may go on with a pattern.
+void test_errors_while_the_settings_are_put_back() {
+  for (const std::string& line : TESTS) {
+    for (const uint32_t failures : {1U, 2U, 3U}) {
+      uint32_t given_up = 0;
+      atEveryTransfer(SETUP, line, [&](Bench& b, uint32_t at, uint32_t) {
+        b.chip.failFrom = at;
+        b.chip.failures = failures;
+        const std::string text = b.say(line), what = line + " with " + std::to_string(failures) + " errors from transfer " + std::to_string(at) + " on";
+        check(has(text, "I2C_TIMEOUT (") || has(text, "cleanup=I2C_TIMEOUT"), what + " hides it", text);
+        if (has(text, "restored=no")) {
+          ++given_up;
+          checkHas(text, "restored=no, cleanup=I2C_TIMEOUT, released=yes", what);
+          check(b.driven() == std::string(16, '-'), what + " leaves " + b.driven(), text);
+        } else {
+          check(b.chip.settings() == AFTER_SETUP, what + " leaves other settings", text);
+        }
+      });
+      check((given_up > 0) == (failures == 3), line + " gives up " + std::to_string(given_up) + " times after " + std::to_string(failures) + " errors");
+    }
+  }
+  // A wrong bit, and after it is read back a lost transfer. The error of the test is the code, and of the restore the first one counts.
+  const std::vector<uint32_t> latches = writesOf(2, SETUP, TESTS[0]), directions = writesOf(6, SETUP, TESTS[0]);
+  for (const bool isInTest : {true, false}) {
+    Bench b;
+    b.say(SETUP);
+    b.chip.flipAt = b.chip.transfers + (isInTest ? latches[4] : directions[directions.size() - 2]);
+    b.chip.failFrom = b.chip.flipAt + 2;
+    b.chip.failures = 1;
+    const std::string text = b.say(TESTS[0]);
+    checkHas(text, isInTest ? "walk: VERIFY_MISMATCH (" : "walk: OK (0)", "two errors");
+    checkHas(text, isInTest ? "restored=yes, cleanup=I2C_TIMEOUT" : "restored=yes, cleanup=VERIFY_MISMATCH", "two errors");
   }
 }
 /// The pins have not shown the patterns then, so the test must not end with OK.
@@ -279,13 +411,12 @@ void test_a_test_says_when_it_cannot_put_the_settings_back() {
   b.chip.failures = 0;
   checkHas(b.say("release"), "verified=yes", "release");
 }
-/// D-055: the chip alone has restarted, and nobody has told the driver. No command may make the old outputs drive again.
+/// The chip alone has restarted, and nobody has told the driver. No command may make the old outputs drive again.
 void test_a_restart_of_the_chip_is_found_before_a_pin_drives() {
   for (const Row& row : table()) {
     const std::string line = lineOf(row);
     if (!isSwitching(row) || row.isOff || line == "init" || line == "unbind" || line == "invalidate" || starts(line, "op poll") || starts(line, "op timeout")) continue;
-    // These name the whole state, or they read it first
-    if (starts(line, "apply") || starts(line, "op apply") || std::count(TESTS.begin(), TESTS.end(), line) || starts(line, "walk") || starts(line, "sweep")) continue;
+    if (starts(line, "apply") || starts(line, "op apply")) continue;  // these name the whole state
     Bench b;
     b.say(SETUP);
     b.chip.restart();
@@ -295,6 +426,8 @@ void test_a_restart_of_the_chip_is_found_before_a_pin_drives() {
     checkHas(text, "effect=none", line);
     check(b.chip.settings() == before, line + " writes", text);
     checkHas(b.say("status"), "settings the driver knows: none", line);
+    checkHas(b.say("dir out 0x0001 confirm"), "SHADOW_INVALID (", line);  // P00 was low, its latch is high now
+    check(b.chip.settings() == before, "dir out after " + line + " writes");
     checkHas(b.say("init"), "init: OK (0)", line);
     checkHas(b.say("status"), "settings the driver knows: all", line);
   }
@@ -424,11 +557,15 @@ int main(int argc, char** argv) {
   RUN_TEST(test_the_session_and_the_command_list_are_as_stored);
   RUN_TEST(test_the_console_takes_the_commands_of_the_documents);
   RUN_TEST(test_no_pin_ever_drives_a_level_that_nobody_wants);
+  RUN_TEST(test_the_latches_wait_until_the_pins_have_let_go);
   RUN_TEST(test_the_off_commands_work_in_every_state);
   RUN_TEST(test_release_never_writes_a_latch);
   RUN_TEST(test_one_lost_transfer_never_blocks_the_console);
   RUN_TEST(test_a_wrong_bit_in_a_write_is_found);
   RUN_TEST(test_the_tests_put_everything_back);
+  RUN_TEST(test_a_stop_before_a_test_keeps_all_pins_as_they_are);
+  RUN_TEST(test_a_wrong_bit_in_a_pattern_ends_the_test);
+  RUN_TEST(test_errors_while_the_settings_are_put_back);
   RUN_TEST(test_a_restart_of_the_chip_during_a_test_is_an_error);
   RUN_TEST(test_the_start_shows_the_settings_of_the_chip);
   RUN_TEST(test_a_test_says_when_it_cannot_put_the_settings_back);

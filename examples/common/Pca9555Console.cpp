@@ -18,7 +18,7 @@ namespace {
 
 constexpr uint32_t TRANSFER_MS = 50;     // limit of one transfer
 constexpr uint32_t OPERATION_MS = 4000;  // of one operation of the driver, at most 8 transfers
-constexpr uint32_t END_MS = 10000;       // of a command that is no job from its beginning, at most 21 transfers
+constexpr uint32_t END_MS = 10000;       // of a command that is no job from its beginning, at most 21 transfers, and of a test without its patterns
 constexpr uint16_t ALL = 0xFFFF;         // pins
 
 Pca9555Console* app = nullptr;
@@ -50,6 +50,13 @@ Result answer(const Status& s) {
   return {pca::errorName(s.code), static_cast<int32_t>(s.code), s.detail, s.msg};
 }
 Status different(const char* text, uint16_t found) { return Status::Error(Err::VERIFY_MISMATCH, text, found); }
+
+/// Reads what was written before. Nobody else reports a wrong bit that the chip has acknowledged.
+Status readBack(pca::PCA9555& d, Status (pca::PCA9555::*read)(PortData&), uint16_t wanted) {
+  PortData found;
+  const Status s = (d.*read)(found);
+  return s.ok() && found.combined() != wanted ? different("The chip has another value than written", found.combined()) : s;
+}
 
 // ---------------------------------------------------------------- arguments and values
 uint16_t word(const Call& c, size_t place) { return static_cast<uint16_t>(c.integer(place)); }
@@ -99,11 +106,13 @@ Status learn(pca::PCA9555& d, ObservedState& seen) {
   const Status s = d.readObservedState(seen);
   return s.ok() ? finish(d, d.startVerifyImage(++app->request, seen.registers, now(), OPERATION_MS), result) : s;
 }
-/// Order: first the outputs that become inputs, then the latches, then the new outputs. So no pin ever drives a level that nobody wants.
+/// Order: first the outputs that become inputs, then the latches, then the new outputs. So no pin ever drives a level that nobody
+/// wants, and for this the chip must show that they are inputs.
 Status startApply(pca::PCA9555& d, const RegisterImage& wanted, uint32_t limitMs) {
   ObservedState before;
   Status s = learn(d, before);
   if (s.ok()) s = d.configureInputBits(wanted.directions);
+  if (s.ok()) s = readBack(d, &pca::PCA9555::getConfiguration, static_cast<uint16_t>(before.registers.directions | wanted.directions));
   return s.ok() ? d.startApplyImage(++app->request, wanted, now(), limitMs) : s;
 }
 Status apply(pca::PCA9555& d, const RegisterImage& wanted, OperationResult& result) { return finish(d, startApply(d, wanted, OPERATION_MS), result); }
@@ -221,14 +230,12 @@ Result switchOff(Call& c, Switch&& turn) {
   c.verified(s.ok());
   return answer(s);
 }
-Result release(Call& c) {
-  return switchOff(c, [](pca::PCA9555& d) {
-    PortData found;
-    Status s = d.setConfiguration(both(ALL));
-    if (s.ok()) s = d.getConfiguration(found);
-    return s.ok() && found.combined() != ALL ? different("The chip has other directions", found.combined()) : s;
-  });
+/// All pins are inputs. Works also if the driver does not know the settings.
+Status letGo(pca::PCA9555& d) {
+  const Status s = d.setConfiguration(both(ALL));
+  return s.ok() ? readBack(d, &pca::PCA9555::getConfiguration, ALL) : s;
 }
+Result release(Call& c) { return switchOff(c, letGo); }
 Result safe(Call& c) {
   return switchOff(c, [](pca::PCA9555& d) {
     PortData polarity;  // it stays
@@ -541,15 +548,19 @@ Result handTimeout(Call&) { return answer(chip().timeoutOperation(chip().activeR
 // ---------------------------------------------------------------- tests
 constexpr Result STOPPED = {"CANCELLED", -1, 0, ""};  // the console says why
 
-/// Works whatever the test has left: an unknown state after an error, a chip that has restarted.
-Status putBack(const RegisterImage& before) {
-  Status s;
+/// Works whatever the test has left: an unknown state after an error, a chip that has restarted. "cleanup" shows the first error, also
+/// if a later try has worked. If none works, the pins at least let go of the last pattern.
+void putBack(Call& c, const RegisterImage& before) {
+  Status first, s;
   for (int attempt = 0; attempt < 3; ++attempt) {
     OperationResult result;
     s = apply(chip(), before, result);
+    if (first.ok()) first = s;
     if (s.ok()) break;
   }
-  return s;
+  c.restored(s.ok());
+  c.cleanup(answer(first));
+  if (!s.ok()) c.atEnd("released", yesNo(letGo(chip()).ok()));
 }
 /// A test that switches pins. All settings of the chip are as before at its end, also after an error or a stop.
 template <class Test>
@@ -557,21 +568,27 @@ Result withRestore(Call& c, uint32_t limitMs, Test&& test) {
   c.startJob(limitMs);
   ObservedState before;
   const Status read = learn(chip(), before), s = sameAsKnown(read, before);
-  if (!s.ok()) return answer(s);
+  if (!s.ok()) {
+    if (before.mismatchPairs) (void)chip().invalidateDeviceState();  // else the driver would know what learn() has found
+    return answer(s);
+  }
+  if (!c.keepGoing()) return STOPPED;  // before anything has changed
   Result r = test();
   if (r.ok()) r = answer(compare());  // a chip that has restarted in the meantime did not drive its pins
-  const Status back = putBack(before.registers);
-  c.cleanup(answer(back));
-  c.restored(back.ok());
+  putBack(c, before.registers);
   return r;
 }
-/// Shows the patterns one after the other on all 16 pins.
+/// Shows the patterns one after the other on all 16 pins. Each must be in the latches before the next one comes.
 template <class Pattern>
 Result showPatterns(Call& c, uint8_t count, Pattern&& pattern) {
   const uint32_t ms = static_cast<uint32_t>(c.integer(0));
-  return withRestore(c, count * (ms + 2 * TRANSFER_MS) + END_MS, [&] {
-    Status s = chip().configureOutputs(ALL, pattern(0));
-    for (uint8_t i = 1; s.ok() && c.pause(ms) && i < count; ++i) s = chip().writeOutputs(both(pattern(i)));
+  return withRestore(c, count * (ms + 3 * TRANSFER_MS) + END_MS, [&] {
+    Status s;
+    for (uint8_t i = 0; i < count; ++i) {
+      s = i ? chip().writeOutputs(both(pattern(i))) : chip().configureOutputs(ALL, pattern(0));
+      if (s.ok()) s = readBack(chip(), &pca::PCA9555::readOutputs, pattern(i));
+      if (!s.ok() || !c.pause(ms)) break;
+    }
     return answer(s);
   });
 }
@@ -603,13 +620,11 @@ struct Step {
   uint16_t wanted;
 };
 template <size_t N>
-Result runSteps(Call& c, const Step (&steps)[N], Status (pca::PCA9555::*readBack)(PortData&)) {
+Result runSteps(Call& c, const Step (&steps)[N], Status (pca::PCA9555::*read)(PortData&)) {
   for (const Step& step : steps) {
     if (!c.keepGoing()) return STOPPED;
-    PortData found;
     Status s = step.write();
-    if (s.ok()) s = (chip().*readBack)(found);
-    if (s.ok() && found.combined() != step.wanted) s = different("The chip has another value than written", found.combined());
+    if (s.ok()) s = readBack(chip(), read, step.wanted);
     if (!s.ok()) return answer(s);
   }
   return {};
@@ -650,7 +665,7 @@ Result testProbe(Call&) {
 }
 /// Nothing outside changes here, because all pins are inputs.
 Result testLatches(Call& c) {
-  const Status s = chip().setConfiguration(both(ALL));
+  const Status s = letGo(chip());
   return s.ok() ? runSteps(c, LATCHES, &pca::PCA9555::readOutputs) : answer(s);
 }
 Result testPolarity(Call& c) { return runSteps(c, POLARITY, &pca::PCA9555::getPolarity); }
@@ -693,6 +708,7 @@ Result selftest(Call& c) {
 // ---------------------------------------------------------------- table
 constexpr const char* SWITCH = "pins that are outputs change at once, which may switch what is connected to them";
 constexpr const char* DRIVE = "pins start to drive, which may switch what is connected to them";
+constexpr const char* PAUSE = "pins start to drive, and they can drive high if the chip restarts between two op poll";
 constexpr const char* LET_GO = "these pins let go and the other outputs get their latches again, both may switch what is connected";
 constexpr const char* TEST = "all 16 pins drive low and high, which may switch what is connected to them";
 
@@ -769,8 +785,8 @@ constexpr Row TABLE[] = {
     Row("busrecover", "", Class::Bus, "bus", "Free a stuck bus", busRecover).change("clocks go out that end the transfer of any device"),
 
     Row("op", "", Class::Cached, "operations", "State of the operation that op poll moves on", handState),
-    Row("op apply", "<outputs:0..65535> <polarity:0..65535> <directions:0..65535>", Class::Load, "operations", "Write all", handApply)
-        .change(DRIVE).example("op apply 0x00ff 0 0xff00 confirm"),
+    Row("op apply", "<outputs:0..65535> <polarity:0..65535> <directions:0..65535>", Class::Load, "operations", "Write all, not restart-proof", handApply)
+        .change(PAUSE).example("op apply 0x00ff 0 0xff00 confirm"),
     Row("op verify", "<outputs:0..65535> <polarity:0..65535> <directions:0..65535>", Class::Read, "operations", "Compare all", handVerify)
         .example("op verify 0xffff 0 0xffff"),
     Row("op read", "", Class::Clears, "operations", "Read all pins", handRead),

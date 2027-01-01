@@ -33,7 +33,7 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 ENV = None
 PROJENV = None
@@ -128,30 +128,29 @@ def _macro_prefix(namespace: str) -> str:
     return "".join(ch if ch.isalnum() else "_" for ch in namespace).upper()
 
 
-def _get_git_info(project_root: Path) -> Tuple[str, str]:
+def _ask_git(project_root: Path, *arguments: str) -> Optional[str]:
+    """What Git says, None if it fails."""
     try:
-        commit_result = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
+        result = subprocess.run(
+            ["git", *arguments],
             cwd=project_root,
             capture_output=True,
             text=True,
             timeout=2,
             check=False,
         )
-        commit = commit_result.stdout.strip() if commit_result.returncode == 0 else "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
 
-        status_result = subprocess.run(
-            ["git", "status", "--porcelain", "--untracked-files=no"],
-            cwd=project_root,
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=False,
-        )
-        git_status = "dirty" if status_result.stdout.strip() else "clean"
-        return commit or "unknown", git_status
-    except Exception:
-        return "unknown", "unknown"
+
+def _get_git_info(project_root: Path) -> Tuple[str, str]:
+    """The commit with all 40 digits, as the hardware test wants it, and clean or dirty. Each is unknown if Git fails."""
+    if _ask_git(project_root, "rev-parse", "--show-prefix") != "":
+        return "unknown", "unknown"  # no Git, or the library is only a folder in another repository
+    commit = _ask_git(project_root, "rev-parse", "HEAD")
+    changes = _ask_git(project_root, "status", "--porcelain", "--untracked-files=no")
+    return commit or "unknown", "unknown" if changes is None else "dirty" if changes else "clean"
 
 
 def _cpp_string_literal(value: str) -> str:
